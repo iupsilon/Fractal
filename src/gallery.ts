@@ -1,4 +1,4 @@
-import { FRACTAL_TYPES, NEWTON, type Params } from './params';
+import { FRACTAL_TYPES, isRootFinding, type Params } from './params';
 
 export interface SavedImage {
   id?: number;
@@ -84,7 +84,7 @@ export class GalleryStore {
 export function describe(p: Params): string {
   const name = Object.entries(FRACTAL_TYPES).find(([, v]) => v === p.type)?.[0] ?? '?';
   if (!p.julia) return name;
-  return `${name} ${p.type === NEWTON ? 'Nova' : 'Julia'}`;
+  return `${name} ${isRootFinding(p.type) ? 'Nova' : 'Julia'}`;
 }
 
 function zoomLabel(p: Params): string {

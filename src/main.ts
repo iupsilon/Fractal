@@ -15,6 +15,7 @@ import {
   FRACTAL_TYPES,
   MIN_SCALE,
   NEWTON,
+  isRootFinding,
   PLACES,
   createDefaultParams,
   defaultView,
@@ -197,7 +198,8 @@ function startViewJob(paused = false): void {
     curveCanvasCleared = false;
   } else {
     // Pan/zoom: show the old image moved into place at once, then refine on top of it.
-    if (prev instanceof RenderJob && onlyViewChanged(prev.params, params)) {
+    // The kaleidoscope folds around the centre: a pan is not a rigid shift of the image.
+    if (prev instanceof RenderJob && onlyViewChanged(prev.params, params) && params.kaleido === 1) {
       renderer.reproject(view, back, prev.params, params);
       [view, back] = [back, view];
       renderer.present(view);
@@ -741,7 +743,8 @@ function finishAnalysis(a: { job: RenderJob; target: RenderTarget }): void {
   const p = a.job.params;
   let theoretical: number | undefined;
   let note: string;
-  if (p.type === NEWTON) note = 'Bordo tra i bacini di Newton: non esiste una formula semplice per la dimensione.';
+  if (isRootFinding(p.type))
+    note = `Bordo tra i bacini di ${p.type === NEWTON ? 'Newton' : 'Halley'}: non esiste una formula semplice per la dimensione.`;
   else if (p.type === FRACTAL_TYPES.Mandelbrot && !p.julia && p.power === 2) {
     theoretical = 2;
     note =

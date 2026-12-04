@@ -1,6 +1,6 @@
 import GUI, { type Controller } from 'lil-gui';
 import { CURVE_DEFS, clampDepth, segmentCount } from './curves';
-import { COLOR_MODES, CURVES, FAMILIES, FRACTAL_TYPES, MAX_SCALE, MIN_SCALE_DEEP, NEWTON, PHOENIX, PLACES, hasPower, type Params } from './params';
+import { COLOR_MODES, CURVES, FAMILIES, FRACTAL_TYPES, MAX_SCALE, MIN_SCALE_DEEP, PHOENIX, PLACES, hasPower, isRootFinding, type Params } from './params';
 import { PALETTES, applyPalette, randomPalette } from './palettes';
 
 export interface GuiActions {
@@ -78,9 +78,10 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     fFractal.add(p, 'type', FRACTAL_TYPES).name('Tipo'),
     'Famiglia di frattale. Newton colora i bacini delle radici di z^d − 1. Celtic, Buffalo e Perpendicolare ' +
       'sono varianti del Mandelbrot con valori assoluti. Phoenix aggiunge una frazione del passo precedente. ' +
-      'Lambda itera la mappa logistica λ·z(1 − z).',
+      'Lambda itera la mappa logistica λ·z(1 − z). Magnet viene dai modelli del magnetismo: ' +
+      'i punti che convergono a 1 sono colorati per velocità, neri quelli che non convergono né fuggono. Halley è come Newton ma converge più in fretta: bacini diversi.',
   ).onChange(() => {
-    if (p.type === NEWTON) p.power = Math.max(3, Math.round(p.power));
+    if (isRootFinding(p.type)) p.power = Math.max(3, Math.round(p.power));
     // Phoenix switched Julia on by itself: switch it back off when leaving it, or the
     // Phoenix constant would show near-empty dust in the next type.
     if (typeState.prev === PHOENIX && p.type !== PHOENIX) p.julia = false;
@@ -177,6 +178,40 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
   );
   const interiorCtl = tip(fColor.addColor(p, 'interior').name('Interno'), 'Colore dei punti che non fuggono mai (sfondo per le curve).');
 
+  const f3d = fColor.addFolder('Luce 3D e simmetria');
+  const lightCtls = [
+    tip(f3d.add(p, 'light', 0, 1, 0.01).name('Luce 3D'), 'Illumina il frattale come una superficie in rilievo (effetto metallo/smalto). 0 = piatto.'),
+    tip(f3d.add(p, 'lightAngle', 0, 360, 1).name('Direzione luce °'), 'Da dove arriva la luce, in gradi.'),
+    tip(f3d.add(p, 'lightElevation', 5, 85, 1).name('Altezza luce °'), 'Luce radente (bassa) = ombre lunghe; alta = luce piena.'),
+    tip(f3d.add(p, 'relief', 0.1, 4, 0.01).name('Rilievo'), 'Quanto appare ripida la superficie.'),
+    tip(f3d.add(p, 'gloss', 0, 1.5, 0.01).name('Lucentezza'), 'Riflessi speculari: alti = aspetto metallico.'),
+  ];
+  const edgesCtl = tip(
+    f3d.add(p, 'edges', 0, 1, 0.01).name('Contorni fini'),
+    'Scurisce i filamenti sottili vicino al bordo, stimando la distanza dal frattale.',
+  );
+  tip(
+    f3d.add(p, 'kaleido', 1, 16, 1).name('Caleidoscopio'),
+    'Specchia la vista attorno al centro in N spicchi. 1 = spento.',
+  );
+  tip(
+    f3d
+      .add(
+        {
+          look: () => {
+            Object.assign(p, { light: 1, lightAngle: 135, lightElevation: 35, relief: 1.2, gloss: 0.8, edges: 0.4, colorFreq: 1.2 });
+            applyPalette(p, PALETTES.Pavone);
+            preset.palette = 'Pavone';
+            refresh();
+            actions.changed();
+          },
+        },
+        'look',
+      )
+      .name('Stile “metallo”'),
+    'Imposta luce, lucentezza, contorni e una palette adatta: un punto di partenza per immagini in rilievo.',
+  );
+
   const fPal = fColor.addFolder('Coefficienti palette').close();
   tip(fPal.addColor(p, 'palA').name('a (base)'), 'Colore medio della palette.');
   tip(fPal.addColor(p, 'palB').name('b (ampiezza)'), 'Quanto i colori oscillano attorno alla base.');
@@ -226,7 +261,7 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
       depthCtl.domElement.title = `Livello ${p.curveDepth}: ${segmentCount(def, p.curveDepth).toLocaleString('it-IT')} segmenti (massimo ${max}).`;
     }
     typeState.prev = p.type; // undo/restore change the type without onChange
-    const newton = p.type === NEWTON;
+    const newton = isRootFinding(p.type);
     const trap = p.colorMode === COLOR_MODES['Orbit trap: punto'] || p.colorMode === COLOR_MODES['Orbit trap: croce'];
     juliaCtl.name(newton ? 'Nova (+c)' : 'Modalità Julia');
     cxCtl.show(p.julia).name(p.type === FRACTAL_TYPES['Lambda (logistica)'] ? 'λ reale' : 'c reale');
@@ -242,6 +277,10 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     trapY.show(!newton && !curves && trap);
     stripeCtl.show(!newton && !curves && p.colorMode === COLOR_MODES['Stripe average']);
     interiorCtl.name(curves ? 'Sfondo' : 'Interno');
+    // The 3D look needs the orbit derivative: escape-time types except Magnet.
+    const shadable = !curves && !newton && p.type !== FRACTAL_TYPES['Magnet I'] && p.type !== FRACTAL_TYPES['Magnet II'];
+    for (const c of lightCtls) c.show(shadable);
+    edgesCtl.show(shadable);
     samplesCtl.show(!curves);
     gui.controllersRecursive().forEach((c) => c.updateDisplay());
   }

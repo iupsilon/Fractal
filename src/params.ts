@@ -11,6 +11,9 @@ export const FRACTAL_TYPES = {
   Perpendicolare: 6,
   Phoenix: 7,
   'Lambda (logistica)': 8,
+  'Magnet I': 9,
+  'Magnet II': 10,
+  Halley: 11,
 } as const;
 
 export const COLOR_MODES = {
@@ -21,11 +24,24 @@ export const COLOR_MODES = {
 } as const;
 
 export const NEWTON = FRACTAL_TYPES.Newton;
+export const HALLEY = FRACTAL_TYPES.Halley;
+/** Root-finding methods on z^d − 1 (basins of attraction, not escape time). */
+export const isRootFinding = (type: number) => type === NEWTON || type === HALLEY;
+export const isMagnet = (type: number) => type === FRACTAL_TYPES['Magnet I'] || type === FRACTAL_TYPES['Magnet II'];
+/** The shader tracks the orbit derivative (3D light, filament edges): escape-time types except Magnet. */
+export const shades3d = (p: Pick<Params, 'type' | 'light' | 'edges'>) =>
+  (p.light > 0 || p.edges > 0) && !isRootFinding(p.type) && !isMagnet(p.type);
 export const PHOENIX = FRACTAL_TYPES.Phoenix;
 export const LAMBDA = FRACTAL_TYPES['Lambda (logistica)'];
 
 /** Types whose formula is fixed at degree 2 (the shader ignores u_power for them). */
-const FIXED_DEGREE: readonly number[] = [FRACTAL_TYPES.Perpendicolare, PHOENIX, LAMBDA];
+const FIXED_DEGREE: readonly number[] = [
+  FRACTAL_TYPES.Perpendicolare,
+  PHOENIX,
+  LAMBDA,
+  FRACTAL_TYPES['Magnet I'],
+  FRACTAL_TYPES['Magnet II'],
+];
 export const hasPower = (type: number) => !FIXED_DEGREE.includes(type);
 
 /** Top-level engine: GPU escape-time/Newton shader, or L-system curves drawn on a 2D canvas. */
@@ -80,6 +96,14 @@ export interface Params {
   colorOffset: number;
   cycleSpeed: number;
   interior: Vec3;
+  // 3D look (escape-time): lighting from the orbit derivative, filament edges, kaleidoscope
+  light: number; // 0 = flat … 1 = full
+  lightAngle: number; // degrees, direction the light comes from
+  lightElevation: number; // degrees above the screen
+  relief: number;
+  gloss: number;
+  edges: number;
+  kaleido: number; // mirror wedges around the centre, 1 = off
   // export
   exportScale: number;
 }
@@ -96,7 +120,8 @@ export function defaultView(p: Pick<Params, 'family' | 'type' | 'julia'>): View 
   const v = (centerX: number, centerY: number, scale: number): View => ({ centerX, centerY, centerXLo: 0, centerYLo: 0, scale });
   if (p.family === CURVES) return v(0.5, 0.5, 0.62);
   if (p.type === LAMBDA) return p.julia ? v(0.5, 0, 1.2) : v(1, 0, 3.2);
-  if (p.julia || p.type === NEWTON) return v(0, 0, 1.6);
+  if (isMagnet(p.type)) return p.julia ? v(1, 0, 2.5) : v(1.4, 0, 2.6);
+  if (p.julia || isRootFinding(p.type)) return v(0, 0, 1.6);
   if (p.type === FRACTAL_TYPES.Phoenix) return v(-0.3, 0, 1.4);
   if (p.type === FRACTAL_TYPES.Celtic) return v(-0.5, 0, 1.4);
   if (p.type === FRACTAL_TYPES.Buffalo) return v(-0.5, 0.3, 2);
@@ -141,6 +166,13 @@ export function createDefaultParams(): Params {
     colorOffset: 0,
     cycleSpeed: 0,
     interior: [0, 0, 0],
+    light: 0,
+    lightAngle: 135,
+    lightElevation: 40,
+    relief: 1,
+    gloss: 0.5,
+    edges: 0,
+    kaleido: 1,
     exportScale: 2,
   };
 }
@@ -195,6 +227,13 @@ export function sanitizeParams(p: Params): void {
   p.colorOffset = clamp(p.colorOffset, 0, 1);
   p.cycleSpeed = clamp(p.cycleSpeed, -1, 1);
   p.stripeDensity = clamp(p.stripeDensity, 1, 20);
+  p.light = clamp(p.light, 0, 1);
+  p.lightAngle = clamp(p.lightAngle, 0, 360);
+  p.lightElevation = clamp(p.lightElevation, 5, 85);
+  p.relief = clamp(p.relief, 0.1, 4);
+  p.gloss = clamp(p.gloss, 0, 1.5);
+  p.edges = clamp(p.edges, 0, 1);
+  p.kaleido = Math.round(clamp(p.kaleido, 1, 16));
   if (!Number.isFinite(p.centerXLo)) p.centerXLo = 0;
   if (!Number.isFinite(p.centerYLo)) p.centerYLo = 0;
 }
@@ -212,5 +251,5 @@ export const PLACES: Record<string, { centerX: number; centerY: number; scale: n
 /** Relative GPU cost of a full-quality frame (1 = defaults at 1280×960). */
 export function relativeCost(p: Params, pixels: number, iterations: number): number {
   if (p.family === CURVES) return 0;
-  return (pixels * p.samples * p.samples * iterations * (p.type === NEWTON ? 3 : 1)) / (1280 * 960 * 4 * 500);
+  return (pixels * p.samples * p.samples * iterations * (isRootFinding(p.type) ? 3 : isMagnet(p.type) ? 2 : 1) * (shades3d(p) ? 1.4 : 1)) / (1280 * 960 * 4 * 500);
 }

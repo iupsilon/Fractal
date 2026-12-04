@@ -19,9 +19,20 @@ export function screenOffset(p: Params, canvas: HTMLCanvasElement, clientX: numb
   return [Math.cos(a) * x - Math.sin(a) * y, Math.sin(a) * x + Math.cos(a) * y];
 }
 
+/** The shader's kaleidoscope: folds an offset from the centre into the first mirrored wedge. */
+export function kaleidoFold(p: Params, x: number, y: number): [number, number] {
+  if (p.kaleido <= 1) return [x, y];
+  const wedge = (2 * Math.PI) / p.kaleido;
+  let a = Math.atan2(y, x);
+  a -= wedge * Math.floor(a / wedge);
+  a = Math.min(a, wedge - a);
+  const r = Math.hypot(x, y);
+  return [r * Math.cos(a), r * Math.sin(a)];
+}
+
 /** Maps a client-space point to the complex plane, mirroring the shader's mapping (float64). */
 export function screenToComplex(p: Params, canvas: HTMLCanvasElement, clientX: number, clientY: number): [number, number] {
-  const [x, y] = screenOffset(p, canvas, clientX, clientY);
+  const [x, y] = kaleidoFold(p, ...screenOffset(p, canvas, clientX, clientY));
   return [p.centerX + p.centerXLo + x, p.centerY + p.centerYLo + y];
 }
 
@@ -32,7 +43,9 @@ export function attachInteraction(canvas: HTMLCanvasElement, p: Params, hooks: I
   // A burst of wheel events counts as one gesture.
   let lastWheel = 0;
   const zoomAt = (clientX: number, clientY: number, factor: number) => {
-    const [ox, oy] = screenOffset(p, canvas, clientX, clientY);
+    // With the kaleidoscope the image is mirrored around the centre: zooming towards the cursor
+    // would re-centre the fold somewhere else, so zoom about the centre instead.
+    const [ox, oy] = p.kaleido > 1 ? [0, 0] : screenOffset(p, canvas, clientX, clientY);
     const next = Math.min(MAX_SCALE, Math.max(minScale(p), p.scale * factor));
     const f = next / p.scale;
     // At the zoom limit (or a pinch with no change) do nothing: re-rendering would restart from 0%.

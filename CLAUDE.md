@@ -21,7 +21,7 @@ No test suite and no linter. Verify changes in the browser (`.claude/launch.json
 All per-pixel work happens in one fragment shader; TypeScript holds state, schedules GPU work and handles input.
 
 - `src/params.ts`: single mutable `Params` object is the whole app state. `FRACTAL_TYPES` and `COLOR_MODES` values are the integers the shader switches on (`u_type`, `u_colorMode`): keep them in sync with `src/shaders/fractal.frag.glsl`. Also `defaultView()`, `PLACES`, `restoreParams()` (writes arrays in place, see below).
-- `src/shaders/fractal.frag.glsl`: escape-time families share `shadeEscape`, Newton/Nova uses `shadeNewton`; cosine-palette colouring; N×N supersampling loop. Pixel position is `gl_FragCoord + u_offset` inside an image of size `u_resolution`, so the same shader renders the screen (offset 0) and export tiles (offset = tile origin).
+- `src/shaders/fractal.frag.glsl`: escape-time families share `shadeEscape` (Magnet also stops on convergence to 1, coloured as a third class), Newton/Halley/Nova use `shadeNewton`; cosine-palette colouring; optional 3D look (`shade`: orbit derivative `der` tracked ×u_scale and rescaled with `derLog`, giving a distance estimate in pixels and a slope-based normal) and kaleidoscope fold of `d`; N×N supersampling loop. Pixel position is `gl_FragCoord + u_offset` inside an image of size `u_resolution`, so the same shader renders the screen (offset 0) and export tiles (offset = tile origin).
 - `src/renderer.ts`: program + uniforms, offscreen `RenderTarget`s (FBO + RGBA8 texture), `drawTile` (scissored draw into a target), `present` (blit to canvas), `read` (sync readPixels, rows bottom-up).
 - `src/scheduler.ts`: `RenderJob` = tile list (centre-out, optionally a 1-sample preview pass first) + a params snapshot; `GpuPacer` keeps one fenced batch in flight and sizes batches in work units (`tileCost` = pixels × samples² × maxIter × type weight). This is what makes Esc responsive and avoids GPU watchdog resets: never submit tiles outside the pacer.
 - `src/main.ts`: frame loop (`step` inside try/catch, rAF scheduled first), view job lifecycle (any change replaces the job; Esc pauses job and colour cycling), export, save to gallery, undo history (changes committed after 400 ms or at gesture start; params also persisted to localStorage), keyboard (capture phase, because lil-gui stops keydown propagation), WebGL context loss/restore. `#error` overlay is only for fatal errors; everything else uses `toast`.
@@ -39,5 +39,5 @@ All per-pixel work happens in one fragment shader; TypeScript holds state, sched
 - On pan/zoom the old image is reprojected (`Renderer.reproject`, blit between `view` and `back`) before the new job refines it: keep that path when changing the view pipeline.
 - Burning Ship and Buffalo flip the imaginary axis inside the shader (pixel and Julia constant).
 - Nova adds `c` each Newton step, so convergence is tested on the actual move of `z`.
-- Do not name GLSL locals after built-ins (e.g. `step`).
+- Do not name GLSL locals after built-ins or reserved words (e.g. `step`, `flat`).
 - Every change ends with an independent code review by a subagent (user's request).

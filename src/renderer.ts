@@ -242,6 +242,14 @@ export class Renderer {
     gl.uniform1f(this.u('u_colorFreq'), p.colorFreq);
     gl.uniform1f(this.u('u_colorOffset'), p.colorOffset + o.colorShift);
     gl.uniform3fv(this.u('u_interior'), p.interior);
+    const az = (p.lightAngle * Math.PI) / 180;
+    const el = (p.lightElevation * Math.PI) / 180;
+    gl.uniform1f(this.u('u_light'), p.light);
+    gl.uniform3f(this.u('u_lightDir'), Math.cos(az) * Math.cos(el), Math.sin(az) * Math.cos(el), Math.sin(el));
+    gl.uniform1f(this.u('u_relief'), p.relief);
+    gl.uniform1f(this.u('u_gloss'), p.gloss);
+    gl.uniform1f(this.u('u_edges'), p.edges);
+    gl.uniform1i(this.u('u_kaleido'), p.kaleido);
   }
 }
 
