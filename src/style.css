@@ -1,0 +1,53 @@
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+  font-family: system-ui, sans-serif;
+}
+
+#view {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+#view.dragging {
+  cursor: grabbing;
+}
+
+#hud,
+#help {
+  position: fixed;
+  left: 12px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 55%);
+  color: #ddd;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+#hud {
+  bottom: 40px;
+}
+
+#help {
+  bottom: 12px;
+  color: #999;
+}
+
+#error {
+  position: fixed;
+  inset: 20px;
+  margin: 0;
+  padding: 16px;
+  overflow: auto;
+  background: #300;
+  color: #fcc;
+  white-space: pre-wrap;
+}
