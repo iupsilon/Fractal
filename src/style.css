@@ -1,3 +1,24 @@
+[hidden] {
+  display: none !important;
+}
+
+:root {
+  --ui-bg: rgb(16 16 18 / 80%);
+  --ui-bg-solid: rgb(22 22 24 / 94%);
+  --ui-widget: #2c2c30;
+  --ui-hover: #3a3a40;
+  --ui-text: #eee;
+  --ui-muted: #bbb;
+  --ui-accent: #6cf;
+  --ui-warn: #fc6;
+  --ui-danger: #ff8a80;
+  --ui-radius: 6px;
+  --ui-fs: 12px;
+  --gap: 12px;
+  --toolbar-h: 44px;
+  --gui-w: 260px;
+}
+
 html,
 body {
   margin: 0;
@@ -5,6 +26,7 @@ body {
   overflow: hidden;
   background: #000;
   font-family: system-ui, sans-serif;
+  font-size: var(--ui-fs);
 }
 
 #view {
@@ -15,30 +37,429 @@ body {
   touch-action: none;
 }
 
+#curve {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 #view.dragging {
   cursor: grabbing;
 }
 
+/* --- shared overlay chrome ----------------------------------------- */
+.chrome {
+  border-radius: var(--ui-radius);
+  background: var(--ui-bg);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: var(--ui-text);
+}
+
+body.chrome-hidden .chrome:not(#help) {
+  display: none;
+}
+
+body.chrome-hidden #help .full {
+  display: none;
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--ui-widget);
+  color: var(--ui-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: var(--ui-hover);
+}
+
+button:disabled {
+  color: #888;
+  opacity: 0.6;
+  cursor: default;
+}
+
+button:focus-visible,
+.lil-gui :focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 2px;
+}
+
+.i {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#btn-run .i-stop,
+#btn-run .i-play {
+  fill: currentColor;
+  stroke: none;
+}
+
+#btn-run[data-mode='stop'] .i-play,
+#btn-run[data-mode='resume'] .i-stop {
+  display: none;
+}
+
+#btn-run.active {
+  box-shadow: inset 0 0 0 1px var(--ui-accent);
+}
+
+#btn-run[data-mode='resume']:not(:disabled) {
+  background: #1d4a5e;
+}
+
+/* --- toolbar -------------------------------------------------------- */
+#toolbar {
+  position: fixed;
+  top: var(--gap);
+  left: var(--gap);
+  max-width: calc(100vw - var(--gui-w) - 3 * var(--gap));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+}
+
+#toolbar .sep {
+  width: 1px;
+  align-self: stretch;
+  margin: 2px 2px;
+  background: #444;
+}
+
+#status {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 200px;
+  padding: 0 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+#progress {
+  height: 4px;
+  border-radius: 2px;
+  background: #333;
+  overflow: hidden;
+}
+
+#progress > div {
+  height: 100%;
+  width: 0;
+  background: var(--ui-accent);
+  transition: width 0.15s linear;
+}
+
+#progress[data-state='idle'] > div {
+  opacity: 0.35;
+}
+
+#progress[data-state='paused'] > div {
+  background: #888;
+}
+
+#progress[data-state='export'] > div,
+#progress.heavy > div {
+  background: var(--ui-warn);
+}
+
+#progress[data-state='cycling'] > div {
+  width: 30% !important;
+  animation: slide 1.2s linear infinite;
+}
+
+@keyframes slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+
+/* --- lil-gui aligned with the toolbar ------------------------------- */
+.lil-gui {
+  --background-color: var(--ui-bg-solid);
+  --widget-color: var(--ui-widget);
+  --hover-color: var(--ui-hover);
+  --focus-color: #46464e;
+  --number-color: var(--ui-accent);
+  --string-color: var(--ui-accent);
+  --font-size: var(--ui-fs);
+  --input-font-size: var(--ui-fs);
+  --widget-height: 22px;
+  --widget-border-radius: 4px;
+  --width: var(--gui-w);
+}
+
+.lil-gui.root {
+  border-radius: 0 0 0 var(--ui-radius);
+}
+
+/* --- dimension panel ------------------------------------------------ */
+#dimension {
+  position: fixed;
+  top: calc(var(--toolbar-h) + 2 * var(--gap));
+  left: var(--gap);
+  width: 312px;
+  max-height: calc(100vh - var(--toolbar-h) - 100px);
+  display: flex;
+  flex-direction: column;
+  background: var(--ui-bg-solid);
+}
+
+#dimension header,
+#gallery header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-bottom: 1px solid #333;
+}
+
+#dimension h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+#dimension .close {
+  padding: 0 6px;
+}
+
+#dimension .body {
+  overflow-y: auto;
+  padding: 10px;
+}
+
+#dimension footer {
+  padding: 8px 10px;
+  border-top: 1px solid #333;
+}
+
+#dimension p {
+  margin: 0 0 8px;
+}
+
+#dimension .value {
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+#dimension .r2,
+#dimension .muted {
+  color: var(--ui-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+#dimension .small {
+  font-size: 11px;
+}
+
+#dimension .theory {
+  color: var(--ui-accent);
+}
+
+#dimension .stale {
+  opacity: 0.45;
+}
+
+#dimension svg {
+  display: block;
+  width: 100%;
+  margin: 4px 0 8px;
+}
+
+#dimension svg .axis {
+  stroke: #666;
+}
+
+#dimension svg .label {
+  fill: var(--ui-muted);
+  font-size: 10px;
+}
+
+#dimension svg .fit {
+  stroke: var(--ui-accent);
+  stroke-width: 1.5;
+}
+
+#dimension svg .pt {
+  fill: var(--ui-warn);
+}
+
+#dimension svg .pt.off {
+  fill: #777;
+}
+
+/* --- gallery -------------------------------------------------------- */
+#gallery {
+  position: fixed;
+  top: calc(var(--toolbar-h) + 2 * var(--gap));
+  bottom: 76px;
+  left: var(--gap);
+  width: clamp(240px, 26vw, 320px);
+  display: flex;
+  flex-direction: column;
+  background: var(--ui-bg-solid);
+}
+
+#gallery h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+#gallery .close {
+  padding: 0 6px;
+}
+
+#gallery .note {
+  margin: 8px 10px 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: #3a2e12;
+  color: var(--ui-warn);
+}
+
+#gallery .grid {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  align-content: start;
+  gap: 12px;
+}
+
+#gallery .empty {
+  grid-column: 1 / -1;
+  color: var(--ui-muted);
+}
+
+.card {
+  margin: 0;
+  min-width: 0;
+}
+
+.card .thumb {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  overflow: hidden;
+  background: #000;
+}
+
+.card .thumb img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+}
+
+.card .badge {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgb(0 0 0 / 75%);
+  color: var(--ui-warn);
+  font-size: 10px;
+}
+
+.card figcaption {
+  margin: 4px 0;
+  color: var(--ui-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.card .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.card .actions button {
+  min-height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.card .danger:hover {
+  background: #4a1515;
+  color: var(--ui-danger);
+}
+
+/* --- hud, help, toast, error ---------------------------------------- */
 #hud,
 #help {
   position: fixed;
-  left: 12px;
+  left: var(--gap);
+  max-width: calc(100vw - var(--gui-w) - 3 * var(--gap));
   padding: 4px 8px;
-  border-radius: 4px;
-  background: rgb(0 0 0 / 55%);
-  color: #ddd;
-  font-size: 12px;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
 
 #hud {
-  bottom: 40px;
+  bottom: 44px;
 }
 
 #help {
-  bottom: 12px;
-  color: #999;
+  bottom: var(--gap);
+  color: var(--ui-muted);
+}
+
+#toast {
+  position: fixed;
+  bottom: 80px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(520px, calc(100vw - 2 * var(--gap)));
+  padding: 8px 14px;
+  border-radius: var(--ui-radius);
+  background: rgb(0 0 0 / 85%);
+  color: #fff;
+  font-size: 13px;
+  pointer-events: none;
+}
+
+#toast.error {
+  background: #5a1a1a;
+  color: #ffd6d2;
 }
 
 #error {
@@ -50,4 +471,33 @@ body {
   background: #300;
   color: #fcc;
   white-space: pre-wrap;
+}
+
+@media (max-width: 760px) {
+  #help .full {
+    display: none;
+  }
+
+  #status {
+    min-width: 0;
+  }
+
+  #toolbar .label {
+    display: none;
+  }
+
+  :root {
+    --gui-w: 220px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #progress > div {
+    transition: none;
+  }
+
+  #progress[data-state='cycling'] > div {
+    animation: none;
+    width: 100% !important;
+  }
 }

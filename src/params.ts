@@ -6,6 +6,11 @@ export const FRACTAL_TYPES = {
   'Burning Ship': 1,
   Tricorn: 2,
   Newton: 3,
+  Celtic: 4,
+  Buffalo: 5,
+  Perpendicolare: 6,
+  Phoenix: 7,
+  'Lambda (logistica)': 8,
 } as const;
 
 export const COLOR_MODES = {
@@ -16,9 +21,24 @@ export const COLOR_MODES = {
 } as const;
 
 export const NEWTON = FRACTAL_TYPES.Newton;
+export const PHOENIX = FRACTAL_TYPES.Phoenix;
+export const LAMBDA = FRACTAL_TYPES['Lambda (logistica)'];
+
+/** Types whose formula is fixed at degree 2 (the shader ignores u_power for them). */
+const FIXED_DEGREE: readonly number[] = [FRACTAL_TYPES.Perpendicolare, PHOENIX, LAMBDA];
+export const hasPower = (type: number) => !FIXED_DEGREE.includes(type);
+
+/** Top-level engine: GPU escape-time/Newton shader, or L-system curves drawn on a 2D canvas. */
+export const FAMILIES = {
+  'Piano complesso': 0,
+  'Curve (L-system)': 1,
+} as const;
+export const COMPLEX = FAMILIES['Piano complesso'];
+export const CURVES = FAMILIES['Curve (L-system)'];
 
 export interface Params {
-  // fractal
+  family: number;
+  // complex-plane fractal
   type: number;
   julia: boolean;
   juliaCx: number;
@@ -27,9 +47,22 @@ export interface Params {
   maxIter: number;
   bailout: number;
   relax: number;
-  // view
+  /** Phoenix: weight p of the previous term, z' = z² + c + p·z₋₁. */
+  phoenixPx: number;
+  phoenixPy: number;
+  // L-system curve (see curves.ts)
+  curve: string;
+  curveDepth: number;
+  lineWidth: number; // fraction of the segment length
+  glow: boolean;
+  buildSeconds: number; // 0 = draw at once
+  /** Iterations grow with zoom (see deep.ts effectiveIter). */
+  autoIter: boolean;
+  // view: centre = centerX + centerXLo (double-double, for deep zoom)
   centerX: number;
   centerY: number;
+  centerXLo: number;
+  centerYLo: number;
   scale: number;
   rotation: number; // degrees
   samples: number;
@@ -51,19 +84,31 @@ export interface Params {
   exportScale: number;
 }
 
-/** Below this the float32 shader runs out of precision and pixels turn blocky. */
+/** Below this the plain float32 shader pixelates (deep zoom goes further, see deep.ts). */
 export const MIN_SCALE = 2e-5;
+/** Absolute floor, reached only with perturbation (deep.ts DEEP_MIN_SCALE). */
+export const MIN_SCALE_DEEP = 1e-28;
 export const MAX_SCALE = 20;
 
-export function defaultView(type: number, julia: boolean): { centerX: number; centerY: number; scale: number } {
-  if (julia || type === NEWTON) return { centerX: 0, centerY: 0, scale: 1.6 };
-  if (type === FRACTAL_TYPES['Burning Ship']) return { centerX: -0.35, centerY: 0.35, scale: 1.6 };
-  if (type === FRACTAL_TYPES.Tricorn) return { centerX: -0.3, centerY: 0, scale: 1.5 };
-  return { centerX: -0.6, centerY: 0, scale: 1.3 };
+type View = { centerX: number; centerY: number; centerXLo: number; centerYLo: number; scale: number };
+
+export function defaultView(p: Pick<Params, 'family' | 'type' | 'julia'>): View {
+  const v = (centerX: number, centerY: number, scale: number): View => ({ centerX, centerY, centerXLo: 0, centerYLo: 0, scale });
+  if (p.family === CURVES) return v(0.5, 0.5, 0.62);
+  if (p.type === LAMBDA) return p.julia ? v(0.5, 0, 1.2) : v(1, 0, 3.2);
+  if (p.julia || p.type === NEWTON) return v(0, 0, 1.6);
+  if (p.type === FRACTAL_TYPES.Phoenix) return v(-0.3, 0, 1.4);
+  if (p.type === FRACTAL_TYPES.Celtic) return v(-0.5, 0, 1.4);
+  if (p.type === FRACTAL_TYPES.Buffalo) return v(-0.5, 0.3, 2);
+  if (p.type === FRACTAL_TYPES.Perpendicolare) return v(-0.6, 0, 1.4);
+  if (p.type === FRACTAL_TYPES['Burning Ship']) return v(-0.35, 0.35, 1.6);
+  if (p.type === FRACTAL_TYPES.Tricorn) return v(-0.3, 0, 1.5);
+  return v(-0.6, 0, 1.3);
 }
 
 export function createDefaultParams(): Params {
   return {
+    family: COMPLEX,
     type: FRACTAL_TYPES.Mandelbrot,
     julia: false,
     juliaCx: -0.8,
@@ -72,7 +117,15 @@ export function createDefaultParams(): Params {
     maxIter: 500,
     bailout: 256,
     relax: 1,
-    ...defaultView(FRACTAL_TYPES.Mandelbrot, false),
+    phoenixPx: -0.5,
+    phoenixPy: 0,
+    autoIter: true,
+    curve: 'Hilbert',
+    curveDepth: 6,
+    lineWidth: 0.35,
+    glow: true,
+    buildSeconds: 4,
+    ...defaultView({ family: COMPLEX, type: FRACTAL_TYPES.Mandelbrot, julia: false }),
     rotation: 0,
     samples: 2,
     resolutionScale: 1,
@@ -90,4 +143,74 @@ export function createDefaultParams(): Params {
     interior: [0, 0, 0],
     exportScale: 2,
   };
+}
+
+/**
+ * Copies saved values into the live params object, then clamps everything into valid
+ * ranges (saved data may be stale or hand-edited: a huge maxIter would hang the GPU).
+ * Arrays are written in place because GUI controllers keep references to them.
+ */
+export function restoreParams(dst: Params, src: Partial<Params>): void {
+  const d = dst as unknown as Record<string, unknown>;
+  for (const [key, value] of Object.entries(src)) {
+    if (!(key in d) || value === undefined) continue;
+    const cur = d[key];
+    if (Array.isArray(cur)) {
+      if (Array.isArray(value) && value.length === cur.length && value.every((v) => Number.isFinite(v))) {
+        cur.splice(0, cur.length, ...(value as number[]));
+      }
+    } else if (typeof cur === typeof value && (typeof value !== 'number' || Number.isFinite(value))) {
+      d[key] = value;
+    }
+  }
+  // Data saved before the double-double centre existed: a stale low part would shift the view.
+  if ('centerX' in src && !('centerXLo' in src)) dst.centerXLo = 0;
+  if ('centerY' in src && !('centerYLo' in src)) dst.centerYLo = 0;
+  sanitizeParams(dst);
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const oneOf = <T>(v: T, allowed: readonly T[], fallback: T) => (allowed.includes(v) ? v : fallback);
+
+export function sanitizeParams(p: Params): void {
+  const def = createDefaultParams();
+  p.family = oneOf(p.family, Object.values(FAMILIES), def.family);
+  p.type = oneOf(p.type, Object.values(FRACTAL_TYPES), def.type);
+  p.colorMode = oneOf(p.colorMode, Object.values(COLOR_MODES), def.colorMode);
+  p.power = clamp(p.power, 1.5, 8);
+  p.maxIter = Math.round(clamp(p.maxIter, 16, 5000));
+  p.bailout = clamp(p.bailout, 2, 1000);
+  p.relax = clamp(p.relax, 0.1, 2);
+  p.phoenixPx = clamp(p.phoenixPx, -2, 2);
+  p.phoenixPy = clamp(p.phoenixPy, -2, 2);
+  p.curveDepth = Math.round(clamp(p.curveDepth, 0, 16));
+  p.lineWidth = clamp(p.lineWidth, 0.02, 1);
+  p.buildSeconds = clamp(p.buildSeconds, 0, 30);
+  p.scale = clamp(p.scale, MIN_SCALE_DEEP, MAX_SCALE);
+  p.rotation = clamp(p.rotation, -180, 180);
+  p.samples = oneOf(p.samples, [1, 2, 3, 4], def.samples);
+  p.resolutionScale = clamp(p.resolutionScale, 0.25, 2);
+  p.exportScale = oneOf(p.exportScale, [1, 2, 4], def.exportScale);
+  p.colorFreq = clamp(p.colorFreq, 0.05, 4);
+  p.colorOffset = clamp(p.colorOffset, 0, 1);
+  p.cycleSpeed = clamp(p.cycleSpeed, -1, 1);
+  p.stripeDensity = clamp(p.stripeDensity, 1, 20);
+  if (!Number.isFinite(p.centerXLo)) p.centerXLo = 0;
+  if (!Number.isFinite(p.centerYLo)) p.centerYLo = 0;
+}
+
+/** Famous Mandelbrot locations (power 2). */
+export const PLACES: Record<string, { centerX: number; centerY: number; scale: number }> = {
+  'Spirale profonda (×10¹⁴)': { centerX: -0.743643887037151, centerY: 0.13182590420533, scale: 1e-13 },
+  'Valle dei cavallucci marini': { centerX: -0.7453, centerY: 0.1127, scale: 0.012 },
+  'Spirale profonda': { centerX: -0.7436447, centerY: 0.1318252, scale: 0.0006 },
+  'Valle degli elefanti': { centerX: 0.2818, centerY: 0.0108, scale: 0.018 },
+  'Mini-Mandelbrot sull’antenna': { centerX: -1.7549, centerY: 0, scale: 0.03 },
+  'Tripla spirale': { centerX: -0.0881, centerY: 0.6555, scale: 0.012 },
+};
+
+/** Relative GPU cost of a full-quality frame (1 = defaults at 1280×960). */
+export function relativeCost(p: Params, pixels: number, iterations: number): number {
+  if (p.family === CURVES) return 0;
+  return (pixels * p.samples * p.samples * iterations * (p.type === NEWTON ? 3 : 1)) / (1280 * 960 * 4 * 500);
 }

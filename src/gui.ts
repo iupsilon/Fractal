@@ -1,5 +1,6 @@
-import GUI from 'lil-gui';
-import { COLOR_MODES, FRACTAL_TYPES, NEWTON, type Params } from './params';
+import GUI, { type Controller } from 'lil-gui';
+import { CURVE_DEFS, clampDepth, segmentCount } from './curves';
+import { COLOR_MODES, CURVES, FAMILIES, FRACTAL_TYPES, MAX_SCALE, MIN_SCALE_DEEP, NEWTON, PHOENIX, PLACES, hasPower, type Params } from './params';
 import { PALETTES, applyPalette, randomPalette } from './palettes';
 
 export interface GuiActions {
@@ -7,55 +8,151 @@ export interface GuiActions {
   changed(): void;
   /** Type or Julia mode changed: jump to that fractal's default framing. */
   resetView(): void;
+  /** Jump to one of PLACES. */
+  goTo(place: string): void;
   exportPng(): void;
 }
 
 export interface ParamsGui {
   gui: GUI;
-  /** Re-read every controller from params (after mouse interaction or presets). */
+  /** Re-read every controller from params (after mouse interaction, undo or restore). */
   refresh(): void;
+  /** Show "Personalizzata" in the palette menu (palette no longer matches a preset). */
+  markCustomPalette(): void;
+}
+
+const CUSTOM = 'Personalizzata';
+const NO_PLACE = '— scegli —';
+
+function tip<T extends Controller>(c: T, text: string): T {
+  c.domElement.title = text;
+  return c;
 }
 
 export function buildGui(p: Params, actions: GuiActions): ParamsGui {
   const gui = new GUI({ title: 'Frattali' });
-  gui.onChange(() => actions.changed());
+  const nav = { place: NO_PLACE };
+  gui.onChange((e) => {
+    // Buttons and menus with their own action; export size does not affect the view.
+    if (typeof e.value === 'function' || e.property === 'exportScale' || e.object === nav) return;
+    // Typing a centre by hand replaces the whole double-double value.
+    if (e.property === 'centerX') p.centerXLo = 0;
+    if (e.property === 'centerY') p.centerYLo = 0;
+    if (e.object === p.palA || e.object === p.palB || e.object === p.palC || e.object === p.palD) markCustomPalette();
+    actions.changed();
+  });
+
+  tip(
+    gui.add(p, 'family', FAMILIES).name('Famiglia'),
+    'Piano complesso: frattali calcolati punto per punto sulla GPU. Curve: figure costruite ripetendo regole di riscrittura (L-system).',
+  ).onChange(() => {
+    actions.resetView();
+    refresh();
+  });
+
+  // --- Curves ------------------------------------------------------------
+  const fCurve = gui.addFolder('Curva');
+  tip(
+    fCurve.add(p, 'curve', Object.keys(CURVE_DEFS)).name('Curva'),
+    'Curve che riempiono lo spazio (Hilbert, Peano, Moore, Gosper, drago…) e curve di Koch.',
+  ).onChange(() => {
+    p.curveDepth = CURVE_DEFS[p.curve].defaultDepth;
+    actions.resetView();
+    refresh();
+  });
+  const depthCtl = tip(
+    fCurve.add(p, 'curveDepth', 0, 18, 1).name('Livello'),
+    'Quante volte si applicano le regole. Ogni livello moltiplica i segmenti.',
+  );
+  tip(fCurve.add(p, 'lineWidth', 0.02, 1, 0.01).name('Spessore'), 'Spessore della linea rispetto alla lunghezza di un segmento.');
+  tip(fCurve.add(p, 'glow').name('Alone'), 'Disegna un alone morbido attorno alla linea.');
+  tip(
+    fCurve.add(p, 'buildSeconds', 0, 30, 0.5).name('Durata costruzione (s)'),
+    'Tempo dell’animazione con cui la curva si costruisce. 0 = disegno immediato.',
+  );
 
   // --- Fractal -----------------------------------------------------------
+  const typeState = { prev: p.type };
   const fFractal = gui.addFolder('Frattale');
-  fFractal
-    .add(p, 'type', FRACTAL_TYPES)
-    .name('Tipo')
-    .onChange(() => {
-      if (p.type === NEWTON) p.power = Math.max(2, Math.round(p.power) === 2 ? 3 : Math.round(p.power));
-      actions.resetView();
-      refresh();
-    });
-  const juliaCtl = fFractal
-    .add(p, 'julia')
-    .name('Modalità Julia')
-    .onChange(() => {
-      actions.resetView();
-      refresh();
-    });
-  const cxCtl = fFractal.add(p, 'juliaCx', -2, 2, 0.0001).name('c reale');
-  const cyCtl = fFractal.add(p, 'juliaCy', -2, 2, 0.0001).name('c immaginario');
-  const powerCtl = fFractal.add(p, 'power', 1.5, 8, 0.01).name('Esponente');
-  fFractal.add(p, 'maxIter', 16, 5000, 1).name('Iterazioni max');
-  const bailCtl = fFractal.add(p, 'bailout', 2, 1000, 1).name('Raggio di fuga');
-  const relaxCtl = fFractal.add(p, 'relax', 0.1, 2, 0.01).name('Rilassamento');
+  tip(
+    fFractal.add(p, 'type', FRACTAL_TYPES).name('Tipo'),
+    'Famiglia di frattale. Newton colora i bacini delle radici di z^d − 1. Celtic, Buffalo e Perpendicolare ' +
+      'sono varianti del Mandelbrot con valori assoluti. Phoenix aggiunge una frazione del passo precedente. ' +
+      'Lambda itera la mappa logistica λ·z(1 − z).',
+  ).onChange(() => {
+    if (p.type === NEWTON) p.power = Math.max(3, Math.round(p.power));
+    // Phoenix switched Julia on by itself: switch it back off when leaving it, or the
+    // Phoenix constant would show near-empty dust in the next type.
+    if (typeState.prev === PHOENIX && p.type !== PHOENIX) p.julia = false;
+    typeState.prev = p.type;
+    if (p.type === PHOENIX) {
+      // Classic Phoenix Julia set (Shigehiro Ushiki): c = 0.5667, p = −0.5.
+      p.julia = true;
+      p.juliaCx = 0.5667;
+      p.juliaCy = 0;
+      p.phoenixPx = -0.5;
+      p.phoenixPy = 0;
+    }
+    actions.resetView();
+    refresh();
+  });
+  const juliaCtl = tip(
+    fFractal.add(p, 'julia').name('Modalità Julia'),
+    'Disegna l’insieme di Julia della costante c. Scorciatoia: Shift+clic su un punto del frattale.',
+  ).onChange(() => {
+    actions.resetView();
+    refresh();
+  });
+  const cxCtl = tip(fFractal.add(p, 'juliaCx', -2, 2, 0.0001).name('c reale'), 'Parte reale della costante c.');
+  const cyCtl = tip(fFractal.add(p, 'juliaCy', -2, 2, 0.0001).name('c immaginario'), 'Parte immaginaria della costante c.');
+  const phxCtl = tip(fFractal.add(p, 'phoenixPx', -2, 2, 0.0001).name('p reale'), 'Phoenix: peso del passo precedente (parte reale).');
+  const phyCtl = tip(fFractal.add(p, 'phoenixPy', -2, 2, 0.0001).name('p immaginario'), 'Phoenix: peso del passo precedente (parte immaginaria).');
+  const powerCtl = tip(
+    fFractal.add(p, 'power', 1.5, 8, 0.01).name('Esponente'),
+    'Potenza di z nella formula: 2 è il classico, valori più alti danno più simmetrie.',
+  );
+  tip(
+    fFractal.add(p, 'maxIter', 16, 5000, 1).name('Dettaglio (iterazioni)'),
+    'Iterazioni di base. Più alto = bordi più dettagliati, ma rendering più lento.',
+  );
+  tip(
+    fFractal.add(p, 'autoIter').name('Dettaglio automatico'),
+    'Aumenta le iterazioni man mano che zoomi, così compaiono sempre nuovi dettagli. Il valore usato è nella barra in basso.',
+  );
+  const bailCtl = tip(
+    fFractal.add(p, 'bailout', 2, 1000, 1).name('Raggio di fuga'),
+    'Soglia oltre cui un punto è considerato “fuggito”. Valori alti rendono più morbide le sfumature.',
+  );
+  const relaxCtl = tip(
+    fFractal.add(p, 'relax', 0.1, 2, 0.01).name('Rilassamento'),
+    'Moltiplica il passo di Newton: valori diversi da 1 deformano i bacini.',
+  );
+  const placeCtl = tip(
+    fFractal.add(nav, 'place', [NO_PLACE, ...Object.keys(PLACES)]).name('Luoghi famosi'),
+    'Vola in un punto noto del Mandelbrot.',
+  ).onChange((name: string) => {
+    if (name === NO_PLACE) return;
+    actions.goTo(name);
+    nav.place = NO_PLACE;
+    placeCtl.updateDisplay();
+  });
 
   // --- Colour ------------------------------------------------------------
   const fColor = gui.addFolder('Colore');
-  const modeCtl = fColor.add(p, 'colorMode', COLOR_MODES).name('Modalità').onChange(() => refresh());
-  const trapX = fColor.add(p, 'trapX', -2, 2, 0.001).name('Trap x');
-  const trapY = fColor.add(p, 'trapY', -2, 2, 0.001).name('Trap y');
-  const stripeCtl = fColor.add(p, 'stripeDensity', 1, 20, 0.1).name('Densità strisce');
+  const modeCtl = tip(
+    fColor.add(p, 'colorMode', COLOR_MODES).name('Modalità'),
+    'Smooth: sfumature per velocità di fuga. Orbit trap: distanza dell’orbita da un punto o da una croce. Stripe: strisce dall’angolo dell’orbita.',
+  ).onChange(() => refresh());
+  const trapX = tip(fColor.add(p, 'trapX', -2, 2, 0.001).name('Trap x'), 'Posizione della trappola (asse reale).');
+  const trapY = tip(fColor.add(p, 'trapY', -2, 2, 0.001).name('Trap y'), 'Posizione della trappola (asse immaginario).');
+  const stripeCtl = tip(fColor.add(p, 'stripeDensity', 1, 20, 0.1).name('Densità strisce'), 'Numero di strisce per giro.');
 
   const preset = { palette: 'Arcobaleno' };
-  fColor
-    .add(preset, 'palette', Object.keys(PALETTES))
+  const paletteCtl = fColor
+    .add(preset, 'palette', [CUSTOM, ...Object.keys(PALETTES)])
     .name('Palette')
     .onChange((name: string) => {
+      if (name === CUSTOM) return;
       applyPalette(p, PALETTES[name]);
       refresh();
     });
@@ -64,57 +161,91 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
       {
         random: () => {
           applyPalette(p, randomPalette());
+          markCustomPalette();
           refresh();
           actions.changed();
         },
       },
       'random',
     )
-    .name('🎲 Palette casuale');
-  fColor.add(p, 'colorFreq', 0.05, 4, 0.01).name('Frequenza');
-  fColor.add(p, 'colorOffset', 0, 1, 0.001).name('Offset');
-  fColor.add(p, 'cycleSpeed', -1, 1, 0.01).name('Animazione');
-  fColor.addColor(p, 'interior').name('Interno');
+    .name('Palette casuale');
+  tip(fColor.add(p, 'colorFreq', 0.05, 4, 0.01).name('Ripetizioni colori'), 'Quante volte la palette si ripete.');
+  tip(fColor.add(p, 'colorOffset', 0, 1, 0.001).name('Spostamento colori'), 'Fa scorrere la palette.');
+  tip(
+    fColor.add(p, 'cycleSpeed', -1, 1, 0.01).name('Animazione'),
+    'Fa scorrere i colori nel tempo. 0 = ferma. Esc mette in pausa.',
+  );
+  const interiorCtl = tip(fColor.addColor(p, 'interior').name('Interno'), 'Colore dei punti che non fuggono mai (sfondo per le curve).');
 
   const fPal = fColor.addFolder('Coefficienti palette').close();
-  fPal.addColor(p, 'palA').name('a (base)');
-  fPal.addColor(p, 'palB').name('b (ampiezza)');
+  tip(fPal.addColor(p, 'palA').name('a (base)'), 'Colore medio della palette.');
+  tip(fPal.addColor(p, 'palB').name('b (ampiezza)'), 'Quanto i colori oscillano attorno alla base.');
   fPal.add(p.palC, '0', 0, 3, 0.01).name('c rosso');
   fPal.add(p.palC, '1', 0, 3, 0.01).name('c verde');
   fPal.add(p.palC, '2', 0, 3, 0.01).name('c blu');
-  fPal.addColor(p, 'palD').name('d (fase)');
+  tip(fPal.addColor(p, 'palD').name('d (fase)'), 'Sfasamento di ogni canale: cambia la sequenza dei colori.');
 
   // --- View --------------------------------------------------------------
-  const fView = gui.addFolder('Vista');
+  const fView = gui.addFolder('Vista').close();
   fView.add(p, 'centerX').name('Centro x');
   fView.add(p, 'centerY').name('Centro y');
-  fView.add(p, 'scale').name('Scala');
+  tip(fView.add(p, 'scale', MIN_SCALE_DEEP, MAX_SCALE).name('Scala'), 'Metà dell’altezza visibile: più piccola = più zoom.');
   fView.add(p, 'rotation', -180, 180, 0.1).name('Rotazione °');
-  fView.add(p, 'samples', { '1 (veloce)': 1, '2×2': 2, '3×3': 3, '4×4': 4 }).name('Antialiasing');
-  fView.add(p, 'resolutionScale', 0.25, 2, 0.05).name('Risoluzione');
-  fView.add({ reset: () => actions.resetView() }, 'reset').name('Reimposta vista');
+  const samplesCtl = tip(
+    fView.add(p, 'samples', { '1 (veloce)': 1, '2×2 (4× più lento)': 2, '3×3 (9×)': 3, '4×4 (16×)': 4 }).name('Antialiasing'),
+    'Campioni per pixel: bordi più puliti, rendering più lento.',
+  );
+  tip(
+    fView.add(p, 'resolutionScale', 0.25, 2, 0.05).name('Risoluzione'),
+    'Pixel calcolati rispetto allo schermo. Sotto 1 è più veloce, sopra 1 più nitido.',
+  );
+  fView.add({ reset: () => actions.resetView() }, 'reset').name('Reimposta vista (R)');
 
   // --- Export ------------------------------------------------------------
-  const fExport = gui.addFolder('Esporta');
-  fExport.add(p, 'exportScale', { '1×': 1, '2×': 2, '4×': 4 }).name('Dimensione');
-  fExport.add({ save: () => actions.exportPng() }, 'save').name('Salva PNG');
+  const fExport = gui.addFolder('Esporta').close();
+  tip(
+    fExport.add(p, 'exportScale', { '1× schermo': 1, '2×': 2, '4×': 4 }).name('Dimensione'),
+    'Moltiplicatore rispetto ai pixel della vista.',
+  );
+  fExport.add({ save: () => actions.exportPng() }, 'save').name('Esporta HD');
+
+  function markCustomPalette(): void {
+    preset.palette = CUSTOM;
+    paletteCtl.updateDisplay();
+  }
 
   function refresh(): void {
+    const curves = p.family === CURVES;
+    fCurve.show(curves);
+    fFractal.show(!curves);
+    if (curves) {
+      const def = CURVE_DEFS[p.curve];
+      const max = clampDepth(def, def.maxDepth);
+      depthCtl.max(max);
+      p.curveDepth = Math.min(p.curveDepth, max);
+      depthCtl.domElement.title = `Livello ${p.curveDepth}: ${segmentCount(def, p.curveDepth).toLocaleString('it-IT')} segmenti (massimo ${max}).`;
+    }
+    typeState.prev = p.type; // undo/restore change the type without onChange
     const newton = p.type === NEWTON;
     const trap = p.colorMode === COLOR_MODES['Orbit trap: punto'] || p.colorMode === COLOR_MODES['Orbit trap: croce'];
     juliaCtl.name(newton ? 'Nova (+c)' : 'Modalità Julia');
-    cxCtl.show(p.julia);
-    cyCtl.show(p.julia);
+    cxCtl.show(p.julia).name(p.type === FRACTAL_TYPES['Lambda (logistica)'] ? 'λ reale' : 'c reale');
+    cyCtl.show(p.julia).name(p.type === FRACTAL_TYPES['Lambda (logistica)'] ? 'λ immaginario' : 'c immaginario');
+    phxCtl.show(p.type === PHOENIX);
+    phyCtl.show(p.type === PHOENIX);
+    powerCtl.show(hasPower(p.type));
     powerCtl.name(newton ? 'Grado polinomio' : 'Esponente').step(newton ? 1 : 0.01);
     bailCtl.show(!newton);
     relaxCtl.show(newton);
-    modeCtl.show(!newton);
-    trapX.show(!newton && trap);
-    trapY.show(!newton && trap);
-    stripeCtl.show(!newton && p.colorMode === COLOR_MODES['Stripe average']);
+    modeCtl.show(!newton && !curves);
+    trapX.show(!newton && !curves && trap);
+    trapY.show(!newton && !curves && trap);
+    stripeCtl.show(!newton && !curves && p.colorMode === COLOR_MODES['Stripe average']);
+    interiorCtl.name(curves ? 'Sfondo' : 'Interno');
+    samplesCtl.show(!curves);
     gui.controllersRecursive().forEach((c) => c.updateDisplay());
   }
 
   refresh();
-  return { gui, refresh };
+  return { gui, refresh, markCustomPalette };
 }
