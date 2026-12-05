@@ -53,7 +53,7 @@ function floatExp(x: number): [number, number] {
   const e = Math.floor(Math.log2(Math.abs(x)));
   return [x * pow2(-e), e];
 }
-import { COLOR_MODES, FRACTAL_TYPES, HYBRID_MAX, hybridSequence, type Params } from './params';
+import { COLOR_MODES, FRACTAL_TYPES, HYBRID_MAX, hybridSequence, lyapSequence, type Params } from './params';
 
 export interface DrawOptions {
   /** Added to the palette offset (colour cycling). */
@@ -393,6 +393,9 @@ export class Renderer {
     gl.uniform1iv(this.u('u_hybrid'), padded);
     gl.uniform1i(this.u('u_hybridLen'), seq.length);
     gl.uniform1f(this.u('u_twist'), p.twist);
+    const lyap = lyapSequence(p.lyapSeq);
+    gl.uniform1ui(this.u('u_lyapSeq'), [...lyap].reduce((bits, ch, k) => (ch === 'B' ? bits | (1 << k) : bits), 0));
+    gl.uniform1i(this.u('u_lyapLen'), lyap.length);
 
     gl.uniform1i(this.u('u_colorMode'), p.colorMode);
     gl.uniform2f(this.u('u_trapPoint'), p.trapX, p.trapY);

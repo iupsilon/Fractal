@@ -1,5 +1,5 @@
 import { DF_MIN_SCALE, deepCapable, deepMinScale, doubleFloatCapable, moveCenter } from './deep';
-import { COMPLEX, MAX_SCALE, MIN_SCALE, type Params } from './params';
+import { COMPLEX, LYAPUNOV, MAX_SCALE, MIN_SCALE, type Params } from './params';
 
 export interface InteractionHooks {
   /** A new pan/zoom gesture starts: the place to snapshot the view for undo. */
@@ -36,8 +36,15 @@ export function screenToComplex(p: Params, canvas: HTMLCanvasElement, clientX: n
   return [p.centerX + p.centerXLo + x, p.centerY + p.centerYLo + y];
 }
 
+/**
+ * Lyapunov's growth rates a, b lie in 2…4, where float32 steps are 2.4e-7–4.8e-7: below this
+ * scale neighbouring pixels would share the same a, b (blocks).
+ */
+export const LYAP_MIN_SCALE = 2e-4;
+
 /** Zoom floor for these params: perturbation and double-float go deeper than plain float32. */
-export const minScale = (p: Params) => (deepCapable(p) ? deepMinScale(p) : doubleFloatCapable(p) ? DF_MIN_SCALE : MIN_SCALE);
+export const minScale = (p: Params) =>
+  deepCapable(p) ? deepMinScale(p) : doubleFloatCapable(p) ? DF_MIN_SCALE : p.family === COMPLEX && p.type === LYAPUNOV ? LYAP_MIN_SCALE : MIN_SCALE;
 
 export function attachInteraction(canvas: HTMLCanvasElement, p: Params, hooks: InteractionHooks): void {
   // A burst of wheel events counts as one gesture.

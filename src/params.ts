@@ -21,6 +21,10 @@ export const FRACTAL_TYPES = {
   Halley: 11,
   'Ibrido alternato': 12,
   Gorgo: 13,
+  'Seno (c·sin z)': 14,
+  'Coseno (c·cos z)': 15,
+  'Esponenziale (c·eᶻ)': 16,
+  Lyapunov: 17,
 } as const;
 
 /** Letters of the Hybrid sequence → escape-time type used for that step. */
@@ -54,8 +58,15 @@ export const isRootFinding = (type: number) => type === NEWTON || type === HALLE
 export const isMagnet = (type: number) => type === FRACTAL_TYPES['Magnet I'] || type === FRACTAL_TYPES['Magnet II'];
 /** The shader tracks the orbit derivative (3D light, filament edges): escape-time types except Magnet. */
 export const shades3d = (p: Pick<Params, 'type' | 'light' | 'edges'>) =>
-  (p.light > 0 || p.edges > 0) && !isRootFinding(p.type) && !isMagnet(p.type);
+  (p.light > 0 || p.edges > 0) && !isRootFinding(p.type) && !isMagnet(p.type) && p.type !== FRACTAL_TYPES.Lyapunov;
 export const PHOENIX = FRACTAL_TYPES.Phoenix;
+export const LYAPUNOV = FRACTAL_TYPES.Lyapunov;
+/** c·sin z, c·cos z, c·e^z: escape when |Im z| (Re z for e^z) passes a fixed threshold. */
+export const isTranscendental = (type: number) => type >= FRACTAL_TYPES['Seno (c·sin z)'] && type <= FRACTAL_TYPES['Esponenziale (c·eᶻ)'];
+/** Lyapunov letters: A and B pick which pixel coordinate drives each step of the logistic map. */
+export const LYAP_MAX = 16;
+/** The Lyapunov sequence with only A/B kept, at most LYAP_MAX letters (empty = AB). */
+export const lyapSequence = (text: string) => [...text.toUpperCase()].filter((ch) => ch === 'A' || ch === 'B').slice(0, LYAP_MAX).join('') || 'AB';
 export const LAMBDA = FRACTAL_TYPES['Lambda (logistica)'];
 
 /** Types whose formula is fixed at degree 2 (the shader ignores u_power for them). */
@@ -65,6 +76,10 @@ const FIXED_DEGREE: readonly number[] = [
   LAMBDA,
   FRACTAL_TYPES['Magnet I'],
   FRACTAL_TYPES['Magnet II'],
+  FRACTAL_TYPES['Seno (c·sin z)'],
+  FRACTAL_TYPES['Coseno (c·cos z)'],
+  FRACTAL_TYPES['Esponenziale (c·eᶻ)'],
+  FRACTAL_TYPES.Lyapunov,
 ];
 export const hasPower = (type: number) => !FIXED_DEGREE.includes(type);
 
@@ -101,6 +116,8 @@ export interface Params {
   hybrid: string;
   /** Vortex: rotation of z per unit of |z|, in radians. */
   twist: number;
+  /** Lyapunov: sequence of A/B, one letter per step of the logistic map, repeated. */
+  lyapSeq: string;
   /** Julia that breathes: c moves on a circle of this radius around (juliaCx, juliaCy). */
   breathe: boolean;
   breatheRadius: number;
@@ -182,6 +199,9 @@ type View = { centerX: number; centerY: number; centerXLo: number; centerYLo: nu
 export function defaultView(p: Pick<Params, 'family' | 'type' | 'julia'>): View {
   const v = (centerX: number, centerY: number, scale: number): View => ({ centerX, centerY, centerXLo: 0, centerYLo: 0, centerXBig: '', centerYBig: '', scale });
   if (p.family !== COMPLEX) return v(0.5, 0.5, 0.62);
+  // Lyapunov: the plane of the two growth rates a, b of the logistic map, both in (0, 4].
+  if (p.type === LYAPUNOV) return v(3, 3, 1);
+  if (isTranscendental(p.type)) return v(0, 0, p.julia ? 3 : 3.5);
   if (p.type === LAMBDA) return p.julia ? v(0.5, 0, 1.2) : v(1, 0, 3.2);
   if (isMagnet(p.type)) return p.julia ? v(1, 0, 2.5) : v(1.4, 0, 2.6);
   if (p.julia || isRootFinding(p.type)) return v(0, 0, 1.6);
@@ -210,6 +230,7 @@ export function createDefaultParams(): Params {
     phoenixPy: 0,
     hybrid: 'MMB',
     twist: 0.6,
+    lyapSeq: 'AB',
     breathe: false,
     breatheRadius: 0.04,
     breatheSpeed: 0.05,
@@ -294,6 +315,8 @@ export function sanitizeParams(p: Params): void {
   p.curve = oneOf(p.curve, Object.keys(CURVE_DEFS), DEFAULT_CURVE);
   p.ifs = oneOf(p.ifs, IFS_NAMES, DEFAULT_IFS);
   p.type = oneOf(p.type, Object.values(FRACTAL_TYPES), def.type);
+  // Lyapunov has no Julia mode: a flag left on would come back when switching type.
+  if (p.type === LYAPUNOV) p.julia = false;
   p.colorMode = oneOf(p.colorMode, Object.values(COLOR_MODES), def.colorMode);
   p.power = clamp(p.power, 1.5, 8);
   // Nearly integer: the shader and deep.ts must agree on integer vs fractional power.
@@ -307,6 +330,7 @@ export function sanitizeParams(p: Params): void {
     .map((t) => Object.keys(HYBRID_LETTERS).find((k) => HYBRID_LETTERS[k] === t))
     .join('');
   p.twist = clamp(p.twist, -3, 3);
+  p.lyapSeq = lyapSequence(p.lyapSeq);
   p.breatheRadius = clamp(p.breatheRadius, 0.001, 0.5);
   p.breatheSpeed = clamp(p.breatheSpeed, 0.005, 0.5);
   p.curveDepth = Math.round(clamp(p.curveDepth, 0, 16));
@@ -356,5 +380,5 @@ export const PLACES: Record<string, { centerX: number; centerY: number; scale: n
 /** Relative GPU cost of a full-quality frame (1 = defaults at 1280×960). */
 export function relativeCost(p: Params, pixels: number, iterations: number): number {
   if (p.family !== COMPLEX) return 0;
-  return (pixels * p.samples * p.samples * iterations * (isRootFinding(p.type) ? 3 : isMagnet(p.type) ? 2 : 1) * (shades3d(p) ? 1.4 : 1)) / (1280 * 960 * 4 * 500);
+  return (pixels * p.samples * p.samples * iterations * (isRootFinding(p.type) ? 3 : isMagnet(p.type) || isTranscendental(p.type) ? 2 : 1) * (shades3d(p) ? 1.4 : 1)) / (1280 * 960 * 4 * 500);
 }

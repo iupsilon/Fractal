@@ -1,4 +1,4 @@
-import { CURVES, FRACTAL_TYPES, NATURE, ORBITS, isRootFinding, type Params } from './params';
+import { CURVES, FRACTAL_TYPES, LYAPUNOV, NATURE, ORBITS, isRootFinding, type Params } from './params';
 
 export interface SavedImage {
   id?: number;
@@ -86,6 +86,7 @@ export function describe(p: Params): string {
   if (p.family === NATURE) return p.ifs;
   if (p.family === ORBITS) return p.attractor;
   const name = Object.entries(FRACTAL_TYPES).find(([, v]) => v === p.type)?.[0] ?? '?';
+  if (p.type === LYAPUNOV) return `${name} ${p.lyapSeq}`;
   if (!p.julia) return name;
   return `${name} ${isRootFinding(p.type) ? 'Nova' : 'Julia'}`;
 }

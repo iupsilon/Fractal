@@ -18,7 +18,7 @@ import { GalleryStore, GalleryView, fileName, type SavedImage } from './gallery'
 import { buildGui } from './gui';
 import { canvasToBlob, downloadBlob, makeThumbnail, pixelsToCanvas } from './images';
 import { DEEP_FRAC_MIN_SCALE, DF_MIN_SCALE, effectiveIter, isDeep, isDoubleFloat } from './deep';
-import { attachInteraction, minScale } from './interaction';
+import { LYAP_MIN_SCALE, attachInteraction, minScale } from './interaction';
 import {
   COMPLEX,
   CURVES,
@@ -255,7 +255,7 @@ function startViewJob(paused = false): void {
 
 const cycling = () => params.cycleSpeed !== 0;
 /** Julia that breathes: the constant c circles around (juliaCx, juliaCy), one frame per render. */
-const breathing = () => params.breathe && params.julia && params.family === COMPLEX;
+const breathing = () => params.breathe && params.julia && params.family === COMPLEX && params.type !== FRACTAL_TYPES.Lyapunov;
 const animating = () => cycling() || breathing();
 let breathPhase = 0;
 /**
@@ -396,7 +396,8 @@ attachInteraction(canvas, params, {
     invalidate();
   },
   onPickJulia: (x, y) => {
-    if (params.family !== COMPLEX) return;
+    // Lyapunov has no Julia sets: its plane is two real growth rates.
+    if (params.family !== COMPLEX || params.type === FRACTAL_TYPES.Lyapunov) return;
     commit();
     params.juliaCx = x;
     params.juliaCy = y;
@@ -792,8 +793,10 @@ function updateStatus(): void {
   if (!curves && params.scale <= floor * 1.01 && !warnedPrecision) {
     warnedPrecision = true;
     toast(
-      floor === MIN_SCALE
-        ? 'Zoom massimo per questo frattale: Gorgo ha lo zoom profondo solo con esponente intero.'
+      floor === MIN_SCALE || floor === LYAP_MIN_SCALE
+        ? params.type === FRACTAL_TYPES.Gorgo
+          ? 'Zoom massimo per questo frattale: Gorgo ha lo zoom profondo solo con esponente intero.'
+          : 'Zoom massimo per questo frattale: non ha lo zoom profondo.'
         : floor === DF_MIN_SCALE
           ? 'Zoom massimo in doppia precisione raggiunto (×10¹⁰).'
           : floor === DEEP_FRAC_MIN_SCALE

@@ -22,7 +22,8 @@ uniform ivec2 u_guideOrigin;  // image position of the guide's pixel (0, 0)
 // Fractal (u_type values must match FRACTAL_TYPES in params.ts)
 uniform int u_type;          // 0 Mandelbrot, 1 Burning Ship, 2 Tricorn, 3 Newton, 4 Celtic,
                              // 5 Buffalo, 6 Perpendicular, 7 Phoenix, 8 Lambda, 9 Magnet I,
-                             // 10 Magnet II, 11 Halley, 12 Hybrid, 13 Vortex
+                             // 10 Magnet II, 11 Halley, 12 Hybrid, 13 Vortex, 14 c·sin z,
+                             // 15 c·cos z, 16 c·e^z, 17 Lyapunov
 uniform bool u_julia;        // escape-time: Julia set of u_juliaC; Newton: Nova (+c)
 uniform vec2 u_juliaC;
 uniform float u_power;
@@ -33,6 +34,8 @@ uniform vec2 u_phoenixP;     // Phoenix: z' = z² + c + p·z₋₁
 uniform int u_hybrid[8];     // Hybrid: escape-time type used at step i is u_hybrid[i % u_hybridLen]
 uniform int u_hybridLen;
 uniform float u_twist;       // Vortex: z turns by u_twist·|z| radians before each step
+uniform uint u_lyapSeq;      // Lyapunov: bit k set = letter k of the sequence is B (else A)
+uniform int u_lyapLen;
 
 // Deep zoom (perturbation): reference orbit Z_n at the view centre, one texel per n, followed
 // by the orbits of the critical point used for rebasing, one per phase of the Hybrid sequence
@@ -91,6 +94,9 @@ const int REF_TEX_WIDTH = 2048;   // matches deep.ts
 const float TAU = 6.28318530718;
 const float NEWTON_TOL = 1e-5;
 const float MAGNET_TOL2 = 1e-10;  // squared distance from 1
+// c·sin z, c·cos z, c·e^z escape when |Im z| (Re z for e^z) passes this: beyond it the next
+// step is about e^50 in size and never comes back. Small enough that e^z stays in float range.
+const float TRANS_BAIL = 50.0;
 
 // Cosine palette (Inigo Quilez): a + b * cos(2pi * (c * t + d))
 vec3 palette(float t) {
@@ -104,6 +110,10 @@ vec2 cdiv(vec2 a, vec2 b) { return vec2(a.x * b.x + a.y * b.y, a.y * b.x - a.x *
 float argP(vec2 z) {
   return z.y == 0.0 && z.x < 0.0 ? 0.5 * TAU : atan(z.y, z.x);
 }
+vec2 csin(vec2 z) { return vec2(sin(z.x) * cosh(z.y), cos(z.x) * sinh(z.y)); }
+vec2 ccos(vec2 z) { return vec2(cos(z.x) * cosh(z.y), -sin(z.x) * sinh(z.y)); }
+vec2 cexp(vec2 z) { return exp(z.x) * vec2(cos(z.y), sin(z.y)); }
+bool transcendental() { return u_type >= 14 && u_type <= 16; }
 vec2 cpow(vec2 z, float p) {
   float r = length(z);
   if (r == 0.0) return vec2(0.0);
@@ -123,6 +133,9 @@ int stepType(int i) {
 
 // One step of the escape-time map of type t (Phoenix is handled by the caller: it needs z₋₁).
 vec2 escapeStep(vec2 z, vec2 c, int t) {
+  if (t == 14) return cmul(c, csin(z));
+  if (t == 15) return cmul(c, ccos(z));
+  if (t == 16) return cmul(c, cexp(z));
   if (t == 13) {                         // Vortex: twist proportional to |z|, then z^p + c
     float a = u_twist * length(z);
     z = cmul(z, vec2(cos(a), sin(a)));
@@ -165,6 +178,13 @@ vec2 g_dn = vec2(0.0);
 vec2 derStep(vec2 z, vec2 c, vec2 der, vec2 derPrev, vec2 s, int t) {
   if (t == 7) return 2.0 * cmul(z, der) + cmul(u_phoenixP, derPrev) + s;  // Phoenix: + p·z₋₁
   if (t == 8) return cmul(cmul(c, vec2(1.0, 0.0) - 2.0 * z), der) + cmul(s, cmul(z, vec2(1.0, 0.0) - z));
+  // c·f(z): f'(z) c der + f(z) ∂c.
+  if (t == 14) return cmul(cmul(c, ccos(z)), der) + cmul(s, csin(z));
+  if (t == 15) return -cmul(cmul(c, csin(z)), der) + cmul(s, ccos(z));
+  if (t == 16) {
+    vec2 e = cexp(z);
+    return cmul(cmul(c, e), der) + cmul(s, e);
+  }
   if (t == 13) {
     // Vortex: w = z·e^{iτ|z|}, so dw = e^{iτ|z|} (dz + iτ z d|z|) with d|z| = (z·dz)/|z|; then
     // the step is w^p + c. Not holomorphic: this is the derivative along der's direction.
@@ -598,8 +618,9 @@ vec3 shadeEscape(vec2 p, vec2 d) {
   bool mirror = u_mirror && u_deep && dF.y < 0.0;
   if (mirror) { p.y = -p.y; d.y = -d.y; pD.zw = -pD.zw; dF.y = -dF.y; }
   vec2 dR = feV(dF);
-  // Lambda's critical point is 1/2, everyone else's is 0.
-  vec2 z = u_julia ? p : (u_type == 8 ? vec2(0.5, 0.0) : vec2(0.0));
+  // Lambda's critical point is 1/2, sin's π/2, everyone else's is 0 (e^z has none: 0 gives c,
+  // the orbit of its asymptotic value).
+  vec2 z = u_julia ? p : (u_type == 8 ? vec2(0.5, 0.0) : u_type == 14 ? vec2(0.25 * TAU, 0.0) : vec2(0.0));
   vec2 zPrev = vec2(0.0);  // Phoenix
   vec2 c = u_julia ? jc : p;
   // Main cardioid and period-2 bulb of the classic Mandelbrot set are inside, known without
@@ -752,7 +773,8 @@ vec3 shadeEscape(vec2 p, vec2 d) {
       stripePrev = stripe;
       stripe += 0.5 + 0.5 * sin(u_stripeDensity * atan(zt.y, zt.x));
     }
-    if (dot(z, z) > bail2) { escaped = true; break; }
+    // Written so that NaN escapes too (sin/cos of a huge real part may give one).
+    if (transcendental() ? !((u_type == 16 ? z.x : abs(z.y)) <= TRANS_BAIL) : dot(z, z) > bail2) { escaped = true; break; }
     // Magnet: z = 1 is an attracting fixed point (it catches most of the plane, far points
     // included): those orbits are coloured by how fast they get there, like Newton's basins.
     if (u_type == 9 || u_type == 10) {
@@ -781,7 +803,17 @@ vec3 shadeEscape(vec2 p, vec2 d) {
 
   // Fractional part of the escape count: removes the banding of integer iterations.
   float frac = 0.0;
-  if (escaped) {
+  if (escaped && transcendental()) {
+    // One more step would take |z| from about TRANS_BAIL to |c|·e^TRANS_BAIL (halved for sin
+    // and cos): where |z| sits on that range, in logs, is how far past the threshold it went.
+    float lo = log(TRANS_BAIL);
+    float hi = TRANS_BAIL + log(max(length(c), 1e-6)) - (u_type == 16 ? 0.0 : log(2.0));
+    // log |z| without squaring: |z| reaches 1e23, its square overflows float32.
+    float mz = max(abs(z.x), abs(z.y));
+    float q = min(abs(z.x), abs(z.y)) / mz;
+    float zl = log(mz) + 0.5 * log(1.0 + q * q);
+    frac = clamp(1.0 - (zl - lo) / max(hi - lo, 1.0), 0.0, 1.0);
+  } else if (escaped) {
     // Magnet's growth is log|z'| = 2 log|z| − log k (k = 4 or 9): measure from k, not from 1.
     float k = u_type == 9 ? 4.0 : u_type == 10 ? 9.0 : 1.0;
     frac = 1.0 - log(log(length(z) / k) / log(bail / k)) / log(max(degree(), 1.01));
@@ -817,6 +849,41 @@ vec3 shadeEscape(vec2 p, vec2 d) {
   if (mirror) { z.y = -z.y; der.y = -der.y; }  // true z and dz/dc are the conjugates
   if (shade3d && max(abs(der.x), abs(der.y)) > 0.0) col = shade(col, z, der, derLog);
   return col;
+}
+
+// Lyapunov fractal (Markus): the logistic map x' = r x (1 − x) with r switching between a = Re p
+// and b = Im p following the A/B sequence. λ = mean of log |r (1 − 2x)| after a warm-up: λ < 0 is
+// order (an attracting cycle), λ > 0 chaos. Outside 0 < r ≤ 4 the orbit leaves [0, 1].
+vec3 shadeLyapunov(vec2 p) {
+  // Class 0.75: outside the map's domain, left out of box counting (its edge is not the fractal).
+  if (!(p.x > 0.0 && p.x <= 4.0 && p.y > 0.0 && p.y <= 4.0)) return u_classify ? vec3(0.75, 0.0, 0.0) : u_interior;
+  int warm = u_maxIter / 5;
+  float x = 0.5;
+  float sum = 0.0;
+  float prod = 1.0;  // logs are taken in batches: one log per ~1e30 of product
+  int k = 0;
+  for (int i = 0; i < MAX_ITER_CAP; i++) {
+    if (i >= u_maxIter) break;
+    float r = ((u_lyapSeq >> uint(k)) & 1u) == 1u ? p.y : p.x;
+    k = k + 1 == u_lyapLen ? 0 : k + 1;
+    if (i >= warm) {
+      prod *= abs(r * (1.0 - 2.0 * x));
+      if (prod > 1e30 || prod < 1e-30) {
+        sum += log(max(prod, 1e-37));  // 0: x hit 1/2 exactly, a superstable cycle
+        prod = 1.0;
+      }
+    }
+    x = r * x * (1.0 - x);
+  }
+  float lambda = (sum + log(max(prod, 1e-37))) / float(max(u_maxIter - warm, 1));
+  if (u_classify) return vec3(lambda < 0.0 ? 0.0 : 1.0, 0.0, 0.0);
+  if (lambda < 0.0) {
+    // Order: palette by how stable, darkening towards λ = 0 so the edge of chaos shows.
+    float t = -lambda;
+    return palette(u_colorFreq * log(1.0 + 2.0 * t) + u_colorOffset) * (1.0 - exp(-4.0 * t));
+  }
+  // Chaos: the interior colour, tinted near the edge.
+  return mix(u_interior, 0.35 * palette(u_colorOffset + 0.5), exp(-6.0 * lambda));
 }
 
 // Newton's (or Halley's, u_type 11) method on z^d - 1; with u_julia it becomes a Nova
@@ -928,7 +995,7 @@ void main() {
       // Burning Ship and Buffalo flip y inside shadeEscape.
       g_jac = (u_type == 1 || u_type == 5) ? mat2(1.0, 0.0, 0.0, -1.0) * jac : jac;
       vec2 p = u_center + d;
-      col += (u_type == 3 || u_type == 11) ? shadeNewton(p, d) : shadeEscape(p, d);
+      col += (u_type == 3 || u_type == 11) ? shadeNewton(p, d) : u_type == 17 ? shadeLyapunov(p) : shadeEscape(p, d);
     }
   }
 

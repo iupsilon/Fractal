@@ -70,17 +70,24 @@ export function boxCountMask(mask: Uint8Array, w: number, h: number): BoxPoint[]
   return pts;
 }
 
+/** Class byte of pixels outside the map's domain (shader class 0.75, Lyapunov): never boundary. */
+const OUT_OF_DOMAIN = Math.round(0.75 * 255);
+
 /** Pixels on the boundary between different classes (4-neighbourhood). */
 export function boundaryMask(cls: Uint8Array, w: number, h: number): Uint8Array {
   const m = new Uint8Array(w * h);
+  // Two pixels of different classes, neither outside the map's domain.
+  const edge = (a: number, b: number) => a !== b && a !== OUT_OF_DOMAIN && b !== OUT_OF_DOMAIN;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const i = y * w + x;
       const c = cls[i];
-      if ((x + 1 < w && cls[i + 1] !== c) || (y + 1 < h && cls[i + w] !== c)) {
+      const right = x + 1 < w && edge(c, cls[i + 1]);
+      const down = y + 1 < h && edge(c, cls[i + w]);
+      if (right || down) {
         m[i] = 1;
-        if (x + 1 < w && cls[i + 1] !== c) m[i + 1] = 1;
-        if (y + 1 < h && cls[i + w] !== c) m[i + w] = 1;
+        if (right) m[i + 1] = 1;
+        if (down) m[i + w] = 1;
       }
     }
   }

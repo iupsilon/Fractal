@@ -3,7 +3,7 @@ import { CURVE_DEFS, clampDepth, segmentCount } from './curves';
 import { ATTRACTORS, randomAttractor } from './attractors';
 import { BUDDHA, isBuddha } from './buddhabrot';
 import { FLAME_RANDOM, IFS_NAMES } from './ifs';
-import { COLOR_MODES, HYBRID_LETTERS, hybridSequence, COMPLEX, CURVES, FAMILIES, NATURE, ORBITS, ORBIT_NAMES, FRACTAL_TYPES, MAX_SCALE, MIN_SCALE_DEEP, PHOENIX, PLACES, hasPower, isRootFinding, type Params } from './params';
+import { COLOR_MODES, HYBRID_LETTERS, hybridSequence, COMPLEX, CURVES, FAMILIES, NATURE, ORBITS, ORBIT_NAMES, FRACTAL_TYPES, MAX_SCALE, MIN_SCALE_DEEP, LYAP_MAX, LYAPUNOV, PHOENIX, PLACES, hasPower, isRootFinding, isTranscendental, lyapSequence, type Params } from './params';
 import { PALETTES, applyPalette, randomPalette } from './palettes';
 
 export interface GuiActions {
@@ -207,12 +207,15 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
       'sono varianti del Mandelbrot con valori assoluti. Phoenix aggiunge una frazione del passo precedente. ' +
       'Lambda itera la mappa logistica λ·z(1 − z). Magnet viene dai modelli del magnetismo: ' +
       'i punti che convergono a 1 sono colorati per velocità, neri quelli che non convergono né fuggono. Halley è come Newton ma converge più in fretta: bacini diversi. ' +
-      'Ibrido alternato cambia formula a ogni passo seguendo una sequenza di lettere. Gorgo ruota z di un angolo proporzionale a |z| prima di ogni passo.',
+      'Ibrido alternato cambia formula a ogni passo seguendo una sequenza di lettere. Gorgo ruota z di un angolo proporzionale a |z| prima di ogni passo. ' +
+      'Seno, Coseno ed Esponenziale usano funzioni trascendenti al posto delle potenze: spirali e “capelli” infiniti. ' +
+      'Lyapunov colora il piano di due tassi di crescita a, b della mappa logistica: zone ordinate a colori, caos scuro.',
   ).onChange(() => {
     if (isRootFinding(p.type)) p.power = Math.max(3, Math.round(p.power));
     // Phoenix switched Julia on by itself: switch it back off when leaving it, or the
     // Phoenix constant would show near-empty dust in the next type.
     if (typeState.prev === PHOENIX && p.type !== PHOENIX) p.julia = false;
+    if (p.type === LYAPUNOV) p.julia = false; // no Julia sets: the plane is two real growth rates
     typeState.prev = p.type;
     if (p.type === PHOENIX) {
       // Classic Phoenix Julia set (Shigehiro Ushiki): c = 0.5667, p = −0.5.
@@ -247,6 +250,14 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
       .map((t) => Object.keys(HYBRID_LETTERS).find((k) => HYBRID_LETTERS[k] === t))
       .join('');
     hybridCtl.updateDisplay();
+    actions.changed();
+  });
+  const lyapCtl = tip(
+    fFractal.add(p, 'lyapSeq').name('Sequenza A/B'),
+    `Lyapunov: a ogni passo la mappa logistica usa il tasso a (asse orizzontale) per la lettera A, b (asse verticale) per B; la sequenza si ripete (massimo ${LYAP_MAX} lettere). Prova AB, AABAB, BBBBBBAAAAAA.`,
+  ).onFinishChange(() => {
+    p.lyapSeq = lyapSequence(p.lyapSeq);
+    lyapCtl.updateDisplay();
     actions.changed();
   });
   const twistCtl = tip(fFractal.add(p, 'twist', -3, 3, 0.01).name('Torsione'), 'Gorgo: quanto ruota z per unità di |z|. 0 = Mandelbrot.');
@@ -455,27 +466,31 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     typeState.prev = p.type; // undo/restore change the type without onChange
     const newton = isRootFinding(p.type);
     const trap = p.colorMode === COLOR_MODES['Orbit trap: punto'] || p.colorMode === COLOR_MODES['Orbit trap: croce'];
-    juliaCtl.name(newton ? 'Nova (+c)' : 'Modalità Julia');
-    cxCtl.show(p.julia).name(p.type === FRACTAL_TYPES['Lambda (logistica)'] ? 'λ reale' : 'c reale');
-    cyCtl.show(p.julia).name(p.type === FRACTAL_TYPES['Lambda (logistica)'] ? 'λ immaginario' : 'c immaginario');
+    const lyap = p.type === LYAPUNOV;
+    juliaCtl.name(newton ? 'Nova (+c)' : 'Modalità Julia').show(!lyap);
+    lyapCtl.show(lyap);
+    const julia = p.julia && !lyap; // the shader ignores the flag for Lyapunov
+    cxCtl.show(julia).name(p.type === FRACTAL_TYPES['Lambda (logistica)'] ? 'λ reale' : 'c reale');
+    cyCtl.show(julia).name(p.type === FRACTAL_TYPES['Lambda (logistica)'] ? 'λ immaginario' : 'c immaginario');
     phxCtl.show(p.type === PHOENIX);
-    breatheCtl.show(p.julia);
-    breatheRCtl.show(p.julia && p.breathe);
-    breatheSCtl.show(p.julia && p.breathe);
+    breatheCtl.show(julia);
+    breatheRCtl.show(julia && p.breathe);
+    breatheSCtl.show(julia && p.breathe);
     hybridCtl.show(p.type === FRACTAL_TYPES['Ibrido alternato']);
     twistCtl.show(p.type === FRACTAL_TYPES.Gorgo);
     phyCtl.show(p.type === PHOENIX);
     powerCtl.show(hasPower(p.type));
     powerCtl.name(newton ? 'Grado polinomio' : 'Esponente').step(newton ? 1 : 0.01);
-    bailCtl.show(!newton);
+    bailCtl.show(!newton && !lyap && !isTranscendental(p.type)); // fixed threshold in the shader
     relaxCtl.show(newton);
-    modeCtl.show(!newton && !planar);
-    trapX.show(!newton && !planar && trap);
-    trapY.show(!newton && !planar && trap);
-    stripeCtl.show(!newton && !planar && p.colorMode === COLOR_MODES['Stripe average']);
+    const orbitColours = !newton && !lyap && !planar;
+    modeCtl.show(orbitColours);
+    trapX.show(orbitColours && trap);
+    trapY.show(orbitColours && trap);
+    stripeCtl.show(orbitColours && p.colorMode === COLOR_MODES['Stripe average']);
     interiorCtl.name(planar ? 'Sfondo' : 'Interno');
     // The 3D look needs the orbit derivative: escape-time types except Magnet.
-    const shadable = !planar && !newton && p.type !== FRACTAL_TYPES['Magnet I'] && p.type !== FRACTAL_TYPES['Magnet II'];
+    const shadable = !planar && !newton && !lyap && p.type !== FRACTAL_TYPES['Magnet I'] && p.type !== FRACTAL_TYPES['Magnet II'];
     for (const c of lightCtls) c.show(shadable);
     edgesCtl.show(shadable);
     samplesCtl.show(!planar);
