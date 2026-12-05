@@ -14,6 +14,10 @@ uniform float u_scaleE;
 uniform float u_rotation;    // radians
 uniform int u_samples;       // supersampling grid side (1 = no AA)
 uniform bool u_classify;     // output class ids instead of colours (fractal dimension analysis)
+// Adaptive antialiasing: one-sample image of the same view (renderer.ts DrawOptions.guide).
+uniform sampler2D u_guide;
+uniform bool u_guideOn;
+uniform ivec2 u_guideOrigin;  // image position of the guide's pixel (0, 0)
 
 // Fractal (u_type values must match FRACTAL_TYPES in params.ts)
 uniform int u_type;          // 0 Mandelbrot, 1 Burning Ship, 2 Tricorn, 3 Newton, 4 Celtic,
@@ -759,8 +763,9 @@ vec3 shadeEscape(vec2 p, vec2 d) {
     }
     // Periodicity (Brent): the float orbit is back on exactly a state it had, so it repeats
     // forever and never escapes; a trap has already seen the whole cycle. Interior points
-    // stop here instead of running every iteration. Not with perturbation (its state is not
-    // z alone); Phoenix also compares z₋₁, Hybrid only whole sequences of steps.
+    // stop here instead of running every iteration. Phoenix also compares z₋₁, Hybrid only
+    // whole sequences of steps. Not with perturbation: a pixel near the reference follows it
+    // without rebasing, so its state (step m, dz) never repeats; BLA covers those interiors.
     if (!deep && (n & 3) == 0) {
       vec4 stA = u_df ? zD : vec4(z, zPrev);
       vec4 stB = u_df ? zPrevD : vec4(0.0);
@@ -872,7 +877,28 @@ vec3 shadeNewton(vec2 p, vec2 pd) {
   return col * (0.25 + 0.75 * exp(-0.12 * u_colorFreq * nu));
 }
 
+// Guide pixels where the colour is linear across the 3×3 neighbourhood (centre = mean of each
+// opposite pair, per channel, within this) are smooth: the mean of their samples is the centre
+// value, so supersampling them changes nothing. Edges, filaments and noise fail the test.
+const float GUIDE_TOL = 2.0 / 255.0;
+
+vec3 guideAt(ivec2 q) {
+  return texelFetch(u_guide, clamp(q, ivec2(0), textureSize(u_guide, 0) - 1), 0).rgb;
+}
+
 void main() {
+  if (u_guideOn) {
+    ivec2 gp = ivec2(gl_FragCoord.xy + u_offset) - u_guideOrigin;
+    vec3 c0 = guideAt(gp);
+    vec3 dev = abs(c0 - 0.5 * (guideAt(gp + ivec2(-1, 0)) + guideAt(gp + ivec2(1, 0))));
+    dev = max(dev, abs(c0 - 0.5 * (guideAt(gp + ivec2(0, -1)) + guideAt(gp + ivec2(0, 1)))));
+    dev = max(dev, abs(c0 - 0.5 * (guideAt(gp + ivec2(-1, -1)) + guideAt(gp + ivec2(1, 1)))));
+    dev = max(dev, abs(c0 - 0.5 * (guideAt(gp + ivec2(-1, 1)) + guideAt(gp + ivec2(1, -1)))));
+    if (max(dev.r, max(dev.g, dev.b)) < GUIDE_TOL) {
+      outColor = vec4(c0, 1.0);
+      return;
+    }
+  }
   float cs = cos(u_rotation);
   float sn = sin(u_rotation);
   vec3 col = vec3(0.0);

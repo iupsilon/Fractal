@@ -3,8 +3,12 @@ import { CurveJob, clearCurveCanvas, drawCurveSegments } from './curveRenderer';
 import { CURVE_DEFS, buildCurve, clampDepth } from './curves';
 import { ATTRACTORS, AttractorJob, attractorPoints, attractorShape, attrParams } from './attractors';
 import { isBuddha } from './buddhabrot';
-import { DensityJob } from './density';
+import { DensityJob, setDensityWorkerFactory } from './density';
 import { makeDensityJob } from './densityJobs';
+// A separate bundle, inlined so it also works from the single-file build (file://).
+import DensityWorker from './densityWorker?worker&inline';
+
+setDensityWorkerFactory(() => new DensityWorker());
 import { FLAME_RANDOM, boxCountPoints, ifsDef, ifsShape, samplePoints } from './ifs';
 import { analyse, boundaryMask, boxCountMask, boxCountPolyline, type DimensionResult } from './dimension';
 import { DimensionPanel } from './dimensionPanel';
@@ -80,11 +84,17 @@ let renderer: Renderer;
 /** What is on screen (complex family). `back` is scratch space for reprojection. */
 let view: RenderTarget;
 let back: RenderTarget;
+/** Copy of the one-sample preview pass: guide for the adaptive antialiasing pass. */
+let guide: RenderTarget;
+/** View job whose preview is in `guide` (null: none yet, or the job has no preview pass). */
+let guideJob: RenderJob | null = null;
 let pacer: GpuPacer;
 function initGpu(): void {
   renderer = new Renderer(canvas);
   view = renderer.createTarget(Math.max(1, canvas.width), Math.max(1, canvas.height));
   back = renderer.createTarget(Math.max(1, canvas.width), Math.max(1, canvas.height));
+  guide = renderer.createTarget(Math.max(1, canvas.width), Math.max(1, canvas.height));
+  guideJob = null;
   pacer = new GpuPacer(renderer.gl);
 }
 try {
@@ -239,6 +249,8 @@ function startViewJob(paused = false): void {
   }
   previewPass = false;
   if (paused) viewJob.paused = true;
+  // A replaced point-cloud job hands its workers over (a finished one shares only its histogram).
+  if (prev instanceof DensityJob && prev !== viewJob) prev.dispose();
 }
 
 const cycling = () => params.cycleSpeed !== 0;
@@ -536,6 +548,8 @@ function resize(): void {
     curveCanvasCleared = true;
     renderer.resizeTarget(view, w, h);
     renderer.resizeTarget(back, w, h);
+    renderer.resizeTarget(guide, w, h);
+    if (viewJob instanceof DensityJob) viewJob.dispose();
     viewJob = null; // old image no longer matches the buffer: no reprojection
     invalidate(false);
   }
@@ -558,6 +572,7 @@ canvas.addEventListener('webglcontextlost', (e) => {
   }
   if (analysis) dimension.message('Calcolo interrotto dal reset della GPU.');
   cancelAnalysis();
+  if (viewJob instanceof DensityJob) viewJob.dispose();
   viewJob = null;
   pacer.reset();
   toast('La GPU si è resettata (impostazioni troppo pesanti?). Ripristino in corso…', 'error');
@@ -574,6 +589,7 @@ canvas.addEventListener('webglcontextrestored', () => {
     resize();
     renderer.resizeTarget(view, canvas.width, canvas.height);
     renderer.resizeTarget(back, canvas.width, canvas.height);
+    renderer.resizeTarget(guide, canvas.width, canvas.height);
     // Avoid a reset loop: after a loss, wait for the user before rendering the same heavy view.
     startViewJob(true);
     animationPaused = true;
@@ -627,10 +643,18 @@ function step(now: number): void {
       const job = viewJob;
       let used = 0;
       const share = exportJob || videoJob || analysis ? Math.max(1, budget * 0.25) : budget;
+      const target = offscreenJob ? back : view;
       for (let t = job.peek(); t && (used === 0 || used + tileCost(t, job.params) <= share); t = job.peek()) {
         job.take();
         used += tileCost(t, job.params);
-        renderer.drawTile(offscreenJob ? back : view, job.params, { colorShift: job.colorShift, samples: t.samples }, {
+        // First antialiased tile after a one-sample pass: that pass becomes the guide.
+        const previewed = t.samples > 1 && job.tiles[0].samples === 1;
+        if (previewed && guideJob !== job) {
+          renderer.copy(target, guide);
+          guideJob = job;
+        }
+        const g = previewed ? { target: guide, origin: [0, 0] as [number, number] } : undefined;
+        renderer.drawTile(target, job.params, { colorShift: job.colorShift, samples: t.samples, guide: g }, {
           res: [view.width, view.height],
           dst: [t.x, t.y, t.w, t.h],
         });
@@ -1060,13 +1084,14 @@ const IFS_EXPORT_MAX_POINTS = 1.5e9;
 async function exportIfs(p: Params, shift: number, w: number, h: number): Promise<void> {
   encoding = true;
   const run = (ifsExport = { cancelled: false, progress: 0, w, h });
+  let job: DensityJob | null = null;
   try {
     const out = document.createElement('canvas');
     out.width = w;
     out.height = h;
     const ctx = out.getContext('2d');
     if (!ctx) throw new Error(`Il browser non riesce a creare un'immagine ${w}×${h}.`);
-    const job = makeDensityJob(p, shift, w, h, undefined, IFS_EXPORT_MAX_POINTS);
+    job = makeDensityJob(p, shift, w, h, undefined, IFS_EXPORT_MAX_POINTS);
     job.previewPaints = false;
     let shownPct = -1;
     while (!job.done) {
@@ -1081,6 +1106,7 @@ async function exportIfs(p: Params, shift: number, w: number, h: number): Promis
   } catch (e) {
     toastError(e);
   } finally {
+    job?.dispose();
     encoding = false;
     ifsExport = null;
   }

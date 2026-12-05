@@ -61,6 +61,12 @@ export interface DrawOptions {
   samples: number;
   /** Render class ids (escaped / inside, Newton basin) for dimension analysis. */
   classify?: boolean;
+  /**
+   * Adaptive antialiasing: a one-sample render of the same image (never the target drawn
+   * into). Pixels whose 3×3 neighbourhood there has one colour keep it; the others take all
+   * samples. `origin` = image position of the guide's pixel (0, 0).
+   */
+  guide?: { target: RenderTarget; origin: [number, number] };
 }
 
 /** Offscreen colour buffer the fractal is rendered into, tile by tile. */
@@ -254,6 +260,16 @@ export class Renderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
+  /** Copies `src` into `dst` (same size). */
+  copy(src: RenderTarget, dst: RenderTarget): void {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, src.fbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, dst.fbo);
+    gl.blitFramebuffer(0, 0, src.width, src.height, 0, 0, dst.width, dst.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+  }
+
   /** Copies the target to the visible canvas (sizes are expected to match). */
   present(t: RenderTarget): void {
     const gl = this.gl;
@@ -325,6 +341,13 @@ export class Renderer {
     gl.uniform1f(this.u('u_scaleE'), scaleE);
     gl.uniform1f(this.u('u_rotation'), (p.rotation * Math.PI) / 180);
     gl.uniform1i(this.u('u_samples'), o.samples);
+    // Unit 2 is always rebound: a guide left bound could be the next draw's own target.
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, o.guide ? o.guide.target.tex : this.emptyRef);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(this.u('u_guide'), 2);
+    gl.uniform1i(this.u('u_guideOn'), o.guide && o.samples > 1 && !o.classify ? 1 : 0);
+    gl.uniform2i(this.u('u_guideOrigin'), o.guide?.origin[0] ?? 0, o.guide?.origin[1] ?? 0);
     gl.uniform1i(this.u('u_classify'), o.classify ? 1 : 0);
 
     gl.uniform1i(this.u('u_type'), p.type);

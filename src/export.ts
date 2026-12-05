@@ -1,6 +1,6 @@
 import type { Params } from './params';
 import type { RenderTarget, Renderer } from './renderer';
-import { RenderJob, planTiles, tileCost, tileSizeFor } from './scheduler';
+import { RenderJob, planTiles, tileCost, tileSizeFor, type Tile } from './scheduler';
 import { toImageData } from './images';
 
 /** Browsers refuse or crash on 2D canvases much larger than these. */
@@ -16,6 +16,8 @@ export class ExportJob {
   readonly out: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly target: RenderTarget;
+  /** One-sample render of the tile plus a 1-pixel border: guide of the adaptive antialiasing. */
+  private readonly guide: RenderTarget | null;
 
   constructor(
     private readonly renderer: Renderer,
@@ -36,19 +38,27 @@ export class ExportJob {
     const size = tileSizeFor(params, samples);
     this.job = new RenderJob(planTiles(width, height, size, [samples]), params, colorShift);
     this.target = renderer.createTarget(size, size);
+    this.guide = samples > 1 ? renderer.createTarget(size + 2, size + 2) : null;
   }
 
   /** Renders tiles until `budget` work units are spent (at least one tile). Returns units used. */
   step(budget: number): number {
     let used = 0;
-    for (let t = this.job.peek(); t && (used === 0 || used + tileCost(t, this.job.params) <= budget); t = this.job.peek()) {
+    // An antialiased tile also renders its one-sample guide.
+    const cost = (t: Tile) => tileCost(t, this.job.params) + (this.guide ? tileCost({ ...t, samples: 1 }, this.job.params) : 0);
+    for (let t = this.job.peek(); t && (used === 0 || used + cost(t) <= budget); t = this.job.peek()) {
       this.job.take();
-      used += tileCost(t, this.job.params);
+      used += cost(t);
+      const res: [number, number] = [this.width, this.height];
+      const origin: [number, number] = [t.x - 1, t.y - 1];
+      if (this.guide) {
+        this.renderer.drawTile(this.guide, this.job.params, { colorShift: this.job.colorShift, samples: 1 }, { res, dst: [0, 0, t.w + 2, t.h + 2], offset: origin });
+      }
       this.renderer.drawTile(
         this.target,
         this.job.params,
-        { colorShift: this.job.colorShift, samples: t.samples },
-        { res: [this.width, this.height], dst: [0, 0, t.w, t.h], offset: [t.x, t.y] },
+        { colorShift: this.job.colorShift, samples: t.samples, guide: this.guide ? { target: this.guide, origin } : undefined },
+        { res, dst: [0, 0, t.w, t.h], offset: [t.x, t.y] },
       );
       const px = this.renderer.read(this.target, 0, 0, t.w, t.h);
       this.ctx.putImageData(toImageData(px, t.w, t.h), t.x, this.height - t.y - t.h);
@@ -58,5 +68,6 @@ export class ExportJob {
 
   dispose(): void {
     this.renderer.deleteTarget(this.target);
+    if (this.guide) this.renderer.deleteTarget(this.guide);
   }
 }
