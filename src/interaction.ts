@@ -1,4 +1,4 @@
-import { DEEP_MIN_SCALE, DF_MIN_SCALE, deepCapable, doubleFloatCapable, moveCenter } from './deep';
+import { DF_MIN_SCALE, deepCapable, deepMinScale, doubleFloatCapable, moveCenter } from './deep';
 import { COMPLEX, MAX_SCALE, MIN_SCALE, type Params } from './params';
 
 export interface InteractionHooks {
@@ -37,7 +37,7 @@ export function screenToComplex(p: Params, canvas: HTMLCanvasElement, clientX: n
 }
 
 /** Zoom floor for these params: perturbation and double-float go deeper than plain float32. */
-export const minScale = (p: Params) => (deepCapable(p) ? DEEP_MIN_SCALE : doubleFloatCapable(p) ? DF_MIN_SCALE : MIN_SCALE);
+export const minScale = (p: Params) => (deepCapable(p) ? deepMinScale(p) : doubleFloatCapable(p) ? DF_MIN_SCALE : MIN_SCALE);
 
 export function attachInteraction(canvas: HTMLCanvasElement, p: Params, hooks: InteractionHooks): void {
   // A burst of wheel events counts as one gesture.

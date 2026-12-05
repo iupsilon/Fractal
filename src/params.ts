@@ -1,4 +1,6 @@
 import { CURVE_DEFS, DEFAULT_CURVE } from './curves';
+import { ATTRACTORS, DEFAULT_ATTRACTOR } from './attractors';
+import { BUDDHA_NAMES } from './buddhabrot';
 import { DEFAULT_IFS, IFS_NAMES } from './ifs';
 export type Vec3 = [number, number, number];
 
@@ -70,10 +72,15 @@ export const FAMILIES = {
   'Piano complesso': 0,
   'Curve (L-system)': 1,
   'Natura (IFS)': 2,
+  'Orbite e attrattori': 3,
 } as const;
 export const COMPLEX = FAMILIES['Piano complesso'];
 export const CURVES = FAMILIES['Curve (L-system)'];
 export const NATURE = FAMILIES['Natura (IFS)'];
+export const ORBITS = FAMILIES['Orbite e attrattori'];
+/** Families drawn as a density of points on the 2D canvas (see density.ts). */
+export const isDensity = (family: number) => family === NATURE || family === ORBITS;
+export const ORBIT_NAMES = [...Object.keys(ATTRACTORS), ...BUDDHA_NAMES];
 
 export interface Params {
   family: number;
@@ -107,7 +114,17 @@ export interface Params {
   ifs: string;
   ifsQuality: number; // chaos-game points per pixel
   ifsGamma: number; // brightness curve of the density
+  orbitQuality: number; // the same two for the orbits family (the Buddhabrot wants other values)
+  orbitGamma: number;
   flameSeed: number; // seed of the generated flame (ifs = FLAME_RANDOM)
+  // orbits family: strange attractor or Buddhabrot (see attractors.ts, buddhabrot.ts)
+  attractor: string;
+  attrA: number;
+  attrB: number;
+  attrC: number;
+  attrD: number;
+  buddhaIter: number; // longest orbit followed
+  buddhaMin: number; // shortest orbit drawn
   /** Iterations grow with zoom (see deep.ts effectiveIter). */
   autoIter: boolean;
   // view: centre = centerX + centerXLo (double-double, for deep zoom)
@@ -195,7 +212,16 @@ export function createDefaultParams(): Params {
     ifs: 'Felce di Barnsley',
     ifsQuality: 30,
     ifsGamma: 0.5,
+    orbitQuality: 30,
+    orbitGamma: 0.5,
     flameSeed: 1,
+    attractor: DEFAULT_ATTRACTOR,
+    attrA: ATTRACTORS[DEFAULT_ATTRACTOR].defaults[0],
+    attrB: ATTRACTORS[DEFAULT_ATTRACTOR].defaults[1],
+    attrC: ATTRACTORS[DEFAULT_ATTRACTOR].defaults[2],
+    attrD: ATTRACTORS[DEFAULT_ATTRACTOR].defaults[3],
+    buddhaIter: 1000,
+    buddhaMin: 20,
     ...defaultView({ family: COMPLEX, type: FRACTAL_TYPES.Mandelbrot, julia: false }),
     rotation: 0,
     samples: 2,
@@ -275,7 +301,13 @@ export function sanitizeParams(p: Params): void {
   p.buildSeconds = clamp(p.buildSeconds, 0, 30);
   p.ifsQuality = clamp(p.ifsQuality, 1, 300);
   p.ifsGamma = clamp(p.ifsGamma, 0.1, 2);
+  p.orbitQuality = clamp(p.orbitQuality, 1, 300);
+  p.orbitGamma = clamp(p.orbitGamma, 0.1, 2);
   p.flameSeed = Math.round(clamp(p.flameSeed, 0, 999_999));
+  p.attractor = oneOf(p.attractor, ORBIT_NAMES, DEFAULT_ATTRACTOR);
+  for (const k of ['attrA', 'attrB', 'attrC', 'attrD'] as const) p[k] = clamp(p[k], -100, 100);
+  p.buddhaIter = Math.round(clamp(p.buddhaIter, 20, 20_000));
+  p.buddhaMin = Math.round(clamp(p.buddhaMin, 1, p.buddhaIter));
   p.scale = clamp(p.scale, MIN_SCALE_DEEP, MAX_SCALE);
   p.rotation = clamp(p.rotation, -180, 180);
   p.samples = oneOf(p.samples, [1, 2, 3, 4], def.samples);

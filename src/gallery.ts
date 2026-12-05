@@ -1,4 +1,4 @@
-import { FRACTAL_TYPES, isRootFinding, type Params } from './params';
+import { CURVES, FRACTAL_TYPES, NATURE, ORBITS, isRootFinding, type Params } from './params';
 
 export interface SavedImage {
   id?: number;
@@ -82,6 +82,9 @@ export class GalleryStore {
 }
 
 export function describe(p: Params): string {
+  if (p.family === CURVES) return p.curve;
+  if (p.family === NATURE) return p.ifs;
+  if (p.family === ORBITS) return p.attractor;
   const name = Object.entries(FRACTAL_TYPES).find(([, v]) => v === p.type)?.[0] ?? '?';
   if (!p.julia) return name;
   return `${name} ${isRootFinding(p.type) ? 'Nova' : 'Julia'}`;

@@ -1,7 +1,9 @@
 import GUI, { type Controller } from 'lil-gui';
 import { CURVE_DEFS, clampDepth, segmentCount } from './curves';
+import { ATTRACTORS, randomAttractor } from './attractors';
+import { BUDDHA, isBuddha } from './buddhabrot';
 import { FLAME_RANDOM, IFS_NAMES } from './ifs';
-import { COLOR_MODES, HYBRID_LETTERS, hybridSequence, COMPLEX, CURVES, FAMILIES, NATURE, FRACTAL_TYPES, MAX_SCALE, MIN_SCALE_DEEP, PHOENIX, PLACES, hasPower, isRootFinding, type Params } from './params';
+import { COLOR_MODES, HYBRID_LETTERS, hybridSequence, COMPLEX, CURVES, FAMILIES, NATURE, ORBITS, ORBIT_NAMES, FRACTAL_TYPES, MAX_SCALE, MIN_SCALE_DEEP, PHOENIX, PLACES, hasPower, isRootFinding, type Params } from './params';
 import { PALETTES, applyPalette, randomPalette } from './palettes';
 
 export interface GuiActions {
@@ -12,7 +14,12 @@ export interface GuiActions {
   /** Jump to one of PLACES. */
   goTo(place: string): void;
   exportPng(): void;
+  /** Short message to the user. */
+  notify(message: string): void;
 }
+
+const ATTR_KEYS = ['attrA', 'attrB', 'attrC', 'attrD'] as const;
+type AttrKey = (typeof ATTR_KEYS)[number];
 
 export interface ParamsGui {
   gui: GUI;
@@ -36,7 +43,7 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
   gui.onChange((e) => {
     // Buttons and menus with their own action; export size does not affect the view. The flame
     // seed builds a new flame at every value: it applies on release (onFinishChange below).
-    if (typeof e.value === 'function' || e.property === 'exportScale' || e.object === nav || e.property === 'flameSeed') return;
+    if (typeof e.value === 'function' || e.property === 'exportScale' || e.object === nav || e.property === 'flameSeed' || ATTR_KEYS.includes(e.property as AttrKey)) return;
     // Typing a centre by hand replaces the whole double-double value.
     if (e.property === 'centerX') p.centerXLo = 0;
     if (e.property === 'centerY') p.centerYLo = 0;
@@ -47,7 +54,8 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
   tip(
     gui.add(p, 'family', FAMILIES).name('Famiglia'),
     'Piano complesso: frattali calcolati punto per punto sulla GPU. Curve: figure costruite ripetendo regole di riscrittura (L-system), comprese piante e alberi. ' +
-      'Natura: felci, alberi e foglie da sistemi di funzioni iterate (IFS), disegnati col gioco del caos.',
+      'Natura: felci, alberi e foglie da sistemi di funzioni iterate (IFS), disegnati col gioco del caos. ' +
+      'Orbite e attrattori: la scia di un punto che si muove per sempre senza ripetersi (attrattori strani), o le orbite del Mandelbrot (Buddhabrot).',
   ).onChange(() => {
     actions.resetView();
     refresh();
@@ -106,6 +114,75 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
   );
   tip(
     fNature.add(p, 'ifsGamma', 0.1, 2, 0.01).name('Contrasto'),
+    'Curva della luminosità: bassa = anche le zone rade si vedono, alta = risaltano solo le più dense.',
+  );
+
+  // --- Orbits (strange attractors, Buddhabrot) ---------------------------
+  const fOrbits = gui.addFolder('Orbite');
+  const orbitState = { buddha: isBuddha(p.attractor) };
+  const setAttr = (prm: readonly number[]) => {
+    [p.attrA, p.attrB, p.attrC, p.attrD] = prm;
+  };
+  tip(
+    fOrbits.add(p, 'attractor', ORBIT_NAMES).name('Forma'),
+    'Attrattori strani: un punto si muove seguendo una regola fissa e non ripassa mai dallo stesso posto; la sua scia disegna la figura. ' +
+      'Buddhabrot: le orbite dei punti che fuggono dal Mandelbrot, sovrapposte (Anti-Buddhabrot: quelle che non fuggono).',
+  ).onChange(() => {
+    const def = ATTRACTORS[p.attractor];
+    if (def) setAttr(def.defaults);
+    // The Buddhabrot needs many more points and a steeper tone curve (its sparse halo would
+    // drown the figure): switch presets when going in or out of it.
+    const buddha = isBuddha(p.attractor);
+    if (buddha !== orbitState.buddha) {
+      p.orbitQuality = buddha ? 100 : 30;
+      p.orbitGamma = buddha ? 1 : 0.5;
+      orbitState.buddha = buddha;
+    }
+    actions.resetView();
+    refresh();
+  });
+  // Each new parameter set costs a framing pass (~30 ms): sliders apply on release.
+  const attrCtls = ATTR_KEYS.map((k) =>
+    tip(fOrbits.add(p, k, -3, 3, 0.001), 'Parametro dell’attrattore: piccoli cambi possono trasformare la figura (o farla collassare in pochi punti).').onFinishChange(() => {
+      actions.resetView();
+      actions.changed();
+    }),
+  );
+  const orbitActions = {
+    randomize: () => {
+      const prm = randomAttractor(p.attractor);
+      if (!prm) return actions.notify('Nessun attrattore trovato in questo tentativo: riprova.');
+      setAttr(prm);
+      actions.resetView();
+      actions.changed();
+      attrCtls.forEach((c) => c.updateDisplay());
+    },
+    reset: () => {
+      const def = ATTRACTORS[p.attractor];
+      if (!def) return;
+      setAttr(def.defaults);
+      actions.resetView();
+      actions.changed();
+      attrCtls.forEach((c) => c.updateDisplay());
+    },
+  };
+  const randomAttrCtl = tip(fOrbits.add(orbitActions, 'randomize').name('Attrattore casuale'), 'Cerca a caso parametri che danno una figura (non un punto fisso né una fuga).');
+  const resetAttrCtl = tip(fOrbits.add(orbitActions, 'reset').name('Parametri classici'), 'Torna ai parametri noti di questo attrattore.');
+  const buddhaIterCtl = tip(
+    fOrbits.add(p, 'buddhaIter', 20, 20_000, 10).name('Orbita massima'),
+    'Quante iterazioni seguire per ogni punto. Più alto = compaiono filamenti fini vicino al bordo del Mandelbrot, ma è più lento.',
+  ).onChange(() => {
+    // The shortest orbit drawn cannot exceed the longest followed.
+    p.buddhaMin = Math.min(p.buddhaMin, p.buddhaIter);
+    buddhaMinCtl.max(p.buddhaIter).updateDisplay();
+  });
+  const buddhaMinCtl = tip(
+    fOrbits.add(p, 'buddhaMin', 1, 20_000, 1).name('Orbita minima'),
+    'Si disegnano solo le orbite lunghe almeno così: alzandola sparisce la nebbia delle orbite brevi e restano i filamenti.',
+  );
+  tip(fOrbits.add(p, 'orbitQuality', 1, 300, 1).name('Densità punti'), 'Punti per pixel. Più alta = immagine più piena e morbida, ma più lenta.');
+  tip(
+    fOrbits.add(p, 'orbitGamma', 0.1, 2, 0.01).name('Contrasto'),
     'Curva della luminosità: bassa = anche le zone rade si vedono, alta = risaltano solo le più dense.',
   );
 
@@ -312,6 +389,20 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     const planar = p.family !== COMPLEX;
     fCurve.show(curves);
     fNature.show(p.family === NATURE);
+    fOrbits.show(p.family === ORBITS);
+    const attr = ATTRACTORS[p.attractor];
+    const buddha = isBuddha(p.attractor);
+    attrCtls.forEach((c, i) => {
+      const label = attr?.labels[i];
+      c.show(!!label);
+      if (label && attr) c.name(label).min(attr.range[0]).max(attr.range[1]);
+    });
+    randomAttrCtl.show(!!attr?.randomRange);
+    resetAttrCtl.show(!!attr);
+    buddhaIterCtl.show(buddha);
+    buddhaMinCtl.show(p.attractor === BUDDHA); // the Anti-Buddhabrot draws full-length orbits only
+    buddhaMinCtl.max(p.buddhaIter).updateDisplay();
+    orbitState.buddha = buddha; // undo/restore change the shape without onChange
     seedCtl.show(p.ifs === FLAME_RANDOM);
     newFlameCtl.show(p.ifs === FLAME_RANDOM);
     fFractal.show(!planar);

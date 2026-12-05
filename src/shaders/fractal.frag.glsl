@@ -43,6 +43,8 @@ uniform int u_critLen[8];
 // number. The centre is u_center + u_centerLo; u_zero is 0, unknown to the compiler (see bar).
 uniform bool u_df;
 uniform vec2 u_centerLo;
+uniform vec2 u_juliaCLo;     // low parts of u_juliaC and u_phoenixP (their float64 rounding error)
+uniform vec2 u_phoenixPLo;
 uniform uint u_zero;
 
 // Colouring (u_colorMode values must match COLOR_MODES in params.ts)
@@ -177,6 +179,43 @@ vec2 powDelta(vec2 W, vec2 w, int n) {
   return cmul(acc, w);
 }
 
+// log(1 + x) and e^x − 1 without cancellation for small x (GLSL has neither).
+float log1pF(float x) {
+  return abs(x) < 1e-3 ? x * (1.0 - x * (0.5 - x * (1.0 / 3.0 - 0.25 * x))) : log(1.0 + x);
+}
+float expm1F(float x) {
+  return abs(x) < 1e-3 ? x * (1.0 + x * (0.5 + x * (1.0 / 6.0 + x / 24.0))) : exp(x) - 1.0;
+}
+// GPU sin and atan have an absolute (not relative) error near 1e-7: for the tiny arguments of
+// deep perturbation they return noise or 0. Series below 1e-2 keep the relative precision.
+float sinSmall(float x) {
+  float x2 = x * x;
+  return abs(x) < 1e-2 ? x * (1.0 - x2 * (1.0 / 6.0 - x2 / 120.0)) : sin(x);
+}
+float atanSmall(float y, float x) {
+  float r = y / x;
+  float r2 = r * r;
+  return x > 0.0 && abs(r) < 1e-2 ? r * (1.0 - r2 * (1.0 / 3.0 - 0.2 * r2)) : atan(y, x);
+}
+
+// (W + w)^p − W^p for a non-integer p, principal branch (as cpow), without cancellation:
+// W^p · (e^{p·log(1 + w/W)} − 1), with log1p and expm1 for the small parts. When W and W + w
+// fall on the two sides of the branch cut (negative real axis), the angle is moved by a turn
+// so the result matches cpow(W + w).
+vec2 powDeltaFrac(vec2 W, vec2 w, float p) {
+  if (W == vec2(0.0)) return cpow(w, p);
+  vec2 u = cdiv(w, W);
+  vec2 L = vec2(0.5 * log1pF(2.0 * u.x + dot(u, u)), atanSmall(u.y, 1.0 + u.x));
+  float a = atan(W.y, W.x) + L.y;
+  if (a > 3.14159265) L.y -= TAU;
+  else if (a <= -3.14159265) L.y += TAU;
+  vec2 e = p * L;
+  float em1 = expm1F(e.x);
+  float sh = sinSmall(0.5 * e.y);
+  vec2 E = vec2(em1 * (1.0 - 2.0 * sh * sh) - 2.0 * sh * sh, (em1 + 1.0) * sinSmall(e.y));
+  return cmul(cpow(W, p), E);
+}
+
 // One perturbed step of type t: reference Z (before the step), pixel offset dz → new offset.
 // C is the reference's c (Lambda needs it), dc the pixel's offset from it. abs() folds are
 // exact through diffabs, the conjugate is linear: only the polynomial part needs powDelta.
@@ -198,10 +237,13 @@ vec2 perturbStep(vec2 Z, vec2 dz, vec2 C, vec2 dc, int t) {
     W.x = abs(Z.x);
     w.x = diffabs(Z.x, dz.x);
   }
-  vec2 q = powDelta(W, w, n);
+  // Non-integer exponent (never for Perpendicular, always squared).
+  bool frac = t != 6 && abs(u_power - float(n)) > 1e-6;
+  vec2 q = frac ? powDeltaFrac(W, w, u_power) : powDelta(W, w, n);
   if (t == 4 || t == 5) {
     vec2 P = W;
-    for (int k = 1; k < 8; k++) if (k < n) P = cmul(P, W);
+    if (frac) P = cpow(W, u_power);
+    else for (int k = 1; k < 8; k++) if (k < n) P = cmul(P, W);
     q.x = diffabs(P.x, q.x);           // Celtic: |Re|
     if (t == 5) q.y = diffabs(P.y, q.y);  // Buffalo: |Re| + i|Im|
   } else if (t == 6) {
@@ -384,7 +426,8 @@ vec3 shadeEscape(vec2 p, vec2 d) {
   // Double-float pixel position (centre hi + lo + offset).
   vec4 pD = vec4(dfAdd(vec2(u_center.x, u_centerLo.x), vec2(d.x, 0.0)), dfAdd(vec2(u_center.y, u_centerLo.y), vec2(d.y, 0.0)));
   // Burning Ship and Buffalo are conventionally drawn with the imaginary axis flipped (upright).
-  if (u_type == 1 || u_type == 5) { p.y = -p.y; jc.y = -jc.y; d.y = -d.y; pD.zw = -pD.zw; }
+  vec2 jcLo = u_juliaCLo;
+  if (u_type == 1 || u_type == 5) { p.y = -p.y; jc.y = -jc.y; jcLo.y = -jcLo.y; d.y = -d.y; pD.zw = -pD.zw; }
   // Lambda's critical point is 1/2, everyone else's is 0.
   vec2 z = u_julia ? p : (u_type == 8 ? vec2(0.5, 0.0) : vec2(0.0));
   vec2 zPrev = vec2(0.0);  // Phoenix
@@ -431,7 +474,8 @@ vec3 shadeEscape(vec2 p, vec2 d) {
   bool deep = u_deep;
   // Double-float state (the plain z above stays the rounded value, for colouring and bailout).
   vec4 zD = u_julia ? pD : cD(z);
-  vec4 cDf = u_julia ? cD(jc) : pD;
+  vec4 cDf = u_julia ? vec4(jc.x, jcLo.x, jc.y, jcLo.y) : pD;
+  vec4 phoenixD = vec4(u_phoenixP.x, u_phoenixPLo.x, u_phoenixP.y, u_phoenixPLo.y);
   vec4 zPrevD = vec4(0.0);
 
   for (int i = 0; i < MAX_ITER_CAP; i++) {
@@ -465,7 +509,7 @@ vec3 shadeEscape(vec2 p, vec2 d) {
       }
     } else if (u_df) {
       vec4 zNext = escapeStepD(zD, cDf, stepType(i));
-      if (u_type == 7) zNext = cAddD(zNext, cMulD(cD(u_phoenixP), zPrevD));
+      if (u_type == 7) zNext = cAddD(zNext, cMulD(phoenixD, zPrevD));
       zPrevD = zD;
       zD = zNext;
       z = cF(zD);
@@ -557,7 +601,7 @@ vec3 shadeNewton(vec2 p, vec2 pd) {
         vec4 ddf = cScaleD(cDivD(df, zD), d - 1.0);
         stepN = cDivD(f, cAddD(df, -cScaleD(cMulD(stepN, ddf), 0.5)));
       }
-      vec4 dzD = cAddD(cScaleD(stepN, u_relax), -cD(u_julia ? u_juliaC : vec2(0.0)));
+      vec4 dzD = cAddD(cScaleD(stepN, u_relax), u_julia ? -vec4(u_juliaC.x, u_juliaCLo.x, u_juliaC.y, u_juliaCLo.y) : vec4(0.0));
       zD = cAddD(zD, -dzD);
       z = cF(zD);
       n = i + 1;

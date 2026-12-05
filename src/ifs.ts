@@ -6,7 +6,7 @@
  * flame-style: each point also carries a colour index that drifts towards the colour of the
  * map that moved it, so every part of the shape (stem, leaflets…) gets its own hue.
  */
-import { paletteCss } from './curveRenderer';
+import { DensityJob } from './density';
 import type { BoxPoint } from './dimension';
 import type { Params } from './params';
 
@@ -358,128 +358,42 @@ function pick(cdf: Float64Array, r: number): number {
   return i;
 }
 
-/**
- * Without a cap a zoomed-in view (most points land off screen) would run almost forever: the
- * game stops after this many points per wanted on-screen hit, even if the view is still sparse.
- */
-const MAX_POINTS_PER_HIT = 40;
-
-/** Progressive chaos game into a density histogram, painted on the 2D canvas. */
-export class IfsJob {
-  private readonly started = performance.now();
-  private finishedAt = 0;
-  private pausedAt = 0;
-  private pausedTotal = 0;
-  /** Chaos-game steps played, and how many of them landed in the view. */
-  private next = 0;
-  private inView = 0;
-  private painted = false;
-  /** The first paint waits a little: a near-empty image would flash on every pan/zoom event. */
-  private lastPaint = performance.now();
-  private paintMs = 0;
+/** Progressive chaos game into a density histogram (see DensityJob). */
+export class IfsJob extends DensityJob {
   private x = 0;
   private y = 0;
   private t = 0;
-  /** On-screen hits wanted (quality × pixels) and the hard cap on steps. */
-  readonly target: number;
-  readonly cap: number;
-  /** Hit counts and summed colour indices (×255) per pixel; shared with recoloured copies. */
-  readonly hits: Uint32Array;
-  readonly tsum: Uint32Array;
-  private maxHits = 0;
-  /** Repaint while the game runs (the view); off for exports, painted once at the end. */
-  previewPaints = true;
+  private warm = 30;
 
   constructor(
     readonly shape: IfsShape,
-    readonly params: Params,
-    readonly colorShift: number,
-    readonly w: number,
-    readonly h: number,
-    /** Reuse the histogram of a finished job with the same geometry: only colours changed. */
-    from?: IfsJob,
-    /** Upper bound on steps (exports). */
+    params: Params,
+    colorShift: number,
+    w: number,
+    h: number,
+    from?: DensityJob,
     maxPoints = Infinity,
   ) {
-    this.target = Math.max(1, Math.round(w * h * params.ifsQuality));
-    this.cap = Math.min(this.target * MAX_POINTS_PER_HIT, maxPoints);
-    if (from) {
-      this.hits = from.hits;
-      this.tsum = from.tsum;
-      this.maxHits = from.maxHits;
-      this.next = from.next;
-      this.inView = from.inView;
-      this.lastPaint = 0;
-    } else {
-      this.hits = new Uint32Array(w * h);
-      this.tsum = new Uint32Array(w * h);
-    }
+    super(params, colorShift, w, h, from, maxPoints);
   }
 
-  private get finished(): boolean {
-    return this.inView >= this.target || this.next >= this.cap;
+  protected quality(p: Params): number {
+    return p.ifsQuality;
   }
 
-  get done(): boolean {
-    return this.finished && this.painted;
+  protected gamma(p: Params): number {
+    return p.ifsGamma;
   }
 
-  get progress(): number {
-    return Math.min(1, Math.max(this.inView / this.target, this.next / this.cap));
+  geometry(q: Params): string {
+    return JSON.stringify([q.ifs, isFlame(q.ifs) ? q.flameSeed : 0]);
   }
 
-  /** Steps played so far. */
-  get points(): number {
-    return this.next;
-  }
-
-  get paused(): boolean {
-    return this.pausedAt !== 0;
-  }
-
-  set paused(v: boolean) {
-    if (v === this.paused || this.done) return;
-    const now = performance.now();
-    if (v) this.pausedAt = now;
-    else {
-      this.pausedTotal += now - this.pausedAt;
-      this.pausedAt = 0;
-    }
-  }
-
-  get elapsed(): number {
-    return ((this.finishedAt || performance.now()) - this.started - this.pausedTotal) / 1000;
-  }
-
-  /** Same picture with other colours: true when `p` differs from this job only in colour. */
-  canRecolor(p: Params, w: number, h: number): boolean {
-    if (!this.finished || w !== this.w || h !== this.h) return false;
-    const geometry = (q: Params) =>
-      JSON.stringify([q.family, q.ifs, isFlame(q.ifs) ? q.flameSeed : 0, q.ifsQuality, q.centerX, q.centerY, q.centerXLo, q.centerYLo, q.scale, q.rotation]);
-    return geometry(p) === geometry(this.params);
-  }
-
-  /** Plays the chaos game for up to `msBudget` ms, then repaints if due. */
-  step(ctx: CanvasRenderingContext2D, msBudget: number): void {
-    const t0 = performance.now();
+  protected play(deadline: number): void {
     const { maps, cdf, k: nk, ox: nox, oy: noy } = this.shape;
     const n = maps.length;
-    const p = this.params;
-    // World (unit square) → pixel, as in curveRenderer.applyView.
-    const k = this.h / (2 * p.scale);
-    const r = (p.rotation * Math.PI) / 180;
-    const cr = Math.cos(r) * k;
-    const sr = Math.sin(r) * k;
-    const cx = p.centerX + p.centerXLo;
-    const cy = p.centerY + p.centerYLo;
-    const w = this.w;
-    const h = this.h;
-    const hits = this.hits;
-    const tsum = this.tsum;
-    let { x, y, t, maxHits, inView } = this;
-    // The first steps after a start converge onto the attractor: not plotted.
-    let warm = this.next === 0 ? 30 : 0;
-    while (inView < this.target && this.next < this.cap && performance.now() - t0 < msBudget) {
+    let { x, y, t, warm } = this;
+    while (!this.finished && performance.now() < deadline) {
       const end = Math.min(this.cap, this.next + 50_000);
       for (let i = this.next; i < end; i++) {
         const u = Math.random();
@@ -503,76 +417,16 @@ export class IfsJob {
           continue;
         }
         t = 0.5 * (t + (n > 1 ? j / (n - 1) : 0));
+        // The first steps after a start converge onto the attractor: not plotted.
         if (warm > 0) {
           warm--;
           continue;
         }
-        const dx = nk * x + nox - cx;
-        const dy = nk * y + noy - cy;
-        const px = Math.floor(0.5 * w + cr * dx + sr * dy);
-        const py = Math.floor(0.5 * h + sr * dx - cr * dy);
-        if (px < 0 || py < 0 || px >= w || py >= h) continue;
-        const idx = py * w + px;
-        const v = ++hits[idx];
-        tsum[idx] += (t * 255 + 0.5) | 0;
-        if (v > maxHits) maxHits = v;
-        inView++;
+        this.plot(nk * x + nox, nk * y + noy, t);
       }
       this.next = end;
     }
-    Object.assign(this, { x, y, t, maxHits, inView });
-    const now = performance.now();
-    const finished = this.finished;
-    // Repaint no more than ~20% of the time: a paint touches every pixel.
-    if (finished || (this.previewPaints && now - this.lastPaint > Math.max(120, 5 * this.paintMs))) {
-      this.paint(ctx);
-      const after = performance.now();
-      this.paintMs = after - now;
-      this.lastPaint = after;
-      if (finished) {
-        this.painted = true;
-        this.finishedAt = after;
-      }
-    }
-  }
-
-  /** Log-density tone mapping, coloured by the average colour index of each pixel. */
-  paint(ctx: CanvasRenderingContext2D): void {
-    const { w, h, hits, tsum } = this;
-    const p = this.params;
-    const img = ctx.createImageData(w, h);
-    const data = img.data;
-    // Palette lookup table: evaluating the cosine palette per pixel would dominate.
-    const LUT = 256;
-    const lut = new Uint8ClampedArray(LUT * 3);
-    for (let i = 0; i < LUT; i++) {
-      const css = paletteCss(p, (i / (LUT - 1)) * p.colorFreq * 2 + p.colorOffset + this.colorShift);
-      const [r, g, b] = css.match(/\d+/g)!.map(Number);
-      lut.set([r, g, b], i * 3);
-    }
-    const bg = p.interior.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255));
-    const norm = 1 / Math.log1p(Math.max(1, this.maxHits));
-    const gamma = p.ifsGamma;
-    for (let i = 0, o = 0; i < w * h; i++, o += 4) {
-      const v = hits[i];
-      let r = bg[0];
-      let g = bg[1];
-      let b = bg[2];
-      if (v > 0) {
-        const a = Math.pow(Math.log1p(v) * norm, gamma);
-        const li = Math.min(LUT - 1, Math.floor((tsum[i] / (v * 255)) * (LUT - 1))) * 3;
-        r += (lut[li] - r) * a;
-        g += (lut[li + 1] - g) * a;
-        b += (lut[li + 2] - b) * a;
-      }
-      // Rows go top-down in ImageData, as do pixel rows here (py grows downwards).
-      data[o] = r;
-      data[o + 1] = g;
-      data[o + 2] = b;
-      data[o + 3] = 255;
-    }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.putImageData(img, 0, 0);
+    Object.assign(this, { x, y, t, warm });
   }
 }
 

@@ -80,14 +80,27 @@ const DOUBLE_FLOAT: readonly number[] = [T.Newton, T.Halley, T.Phoenix, T['Magne
 
 const integerPower = (p: Params) => Math.abs(p.power - Math.round(p.power)) < 1e-9 && p.power >= 2 && p.power <= 8;
 
+/** Non-integer powers: perturbation works, with a float64 reference orbit (see stepDD). */
+export const isFractionalPower = (p: Params) => !FIXED.includes(p.type) && Math.abs(p.power - Math.round(p.power)) >= 1e-9;
+
+/**
+ * Deepest zoom with a fractional power: its reference orbit is float64 (z^p needs log/exp,
+ * not available in double-double here), good to about 1e-16 relative, so a pixel at 1e-13
+ * is still a few hundred times larger than the reference's error.
+ */
+export const DEEP_FRAC_MIN_SCALE = 1e-13;
+
 /**
  * Perturbation needs the step to be a polynomial in z of integer degree (abs() and the
  * conjugate are handled per component): z^n + c for n = 2…8 and its folded variants, Lambda,
  * and Hybrid sequences of those.
  */
 export function deepCapable(p: Params): boolean {
-  return p.family === COMPLEX && PERTURBABLE.includes(p.type) && (FIXED.includes(p.type) || integerPower(p));
+  return p.family === COMPLEX && PERTURBABLE.includes(p.type);
 }
+
+/** Zoom floor of the perturbation path. */
+export const deepMinScale = (p: Params) => (isFractionalPower(p) ? DEEP_FRAC_MIN_SCALE : DEEP_MIN_SCALE);
 
 /**
  * Other types go deeper with double-float arithmetic in the shader (two float32 per number,
@@ -99,15 +112,27 @@ export function doubleFloatCapable(p: Params): boolean {
   return p.type !== T.Gorgo || integerPower(p);
 }
 
-/** Deepest zoom of the double-float path (relative precision ~1e-14, minus iteration losses). */
-export const DF_MIN_SCALE = 1e-11;
+/**
+ * Deepest zoom of the double-float path: ~48-bit numbers quantise a centre of size 2–5 to about
+ * 1e-14, a pixel at 1e-10 is ~1e-13.
+ */
+export const DF_MIN_SCALE = 1e-10;
+/** Plain float32 is fine down to here; double-float costs 10–30× more, so it starts later. */
+export const DF_THRESHOLD = 5e-5;
+/**
+ * Iteration caps of the double-float path. One fragment runs samples² × iterations with no way
+ * for the pacer to split it: tens of thousands of double-float steps (Gorgo: a sin/cos series
+ * each) would hold the GPU for seconds and trigger a driver reset.
+ */
+const DF_MAX_ITER = 20_000;
+const DF_MAX_ITER_GORGO = 6_000;
 
 export function isDeep(p: Params): boolean {
   return deepCapable(p) && p.scale < DEEP_THRESHOLD;
 }
 
 export function isDoubleFloat(p: Params): boolean {
-  return doubleFloatCapable(p) && p.scale < DEEP_THRESHOLD;
+  return doubleFloatCapable(p) && p.scale < DF_THRESHOLD;
 }
 
 /**
@@ -117,7 +142,8 @@ export function isDoubleFloat(p: Params): boolean {
 export function effectiveIter(p: Params): number {
   if (!p.autoIter || p.family !== COMPLEX) return p.maxIter;
   const decades = Math.max(0, Math.log10(1.3 / p.scale));
-  return Math.min(100_000, Math.round(p.maxIter * (1 + 0.15 * decades * decades)));
+  const cap = isDoubleFloat(p) ? (p.type === T.Gorgo ? DF_MAX_ITER_GORGO : DF_MAX_ITER) : 100_000;
+  return Math.min(cap, Math.round(p.maxIter * (1 + 0.15 * decades * decades)));
 }
 
 // --- reference orbit ---------------------------------------------------------------
@@ -132,13 +158,36 @@ function cmulDD(a: CDD, b: CDD): CDD {
   return [ddSub(ddMul(a[0], b[0]), ddMul(a[1], b[1])), ddAdd(ddMul(a[0], b[1]), ddMul(a[1], b[0]))];
 }
 
+/** z^n by square-and-multiply (n = 8: 3 products instead of 7). */
 function cpowDD(z: CDD, n: number): CDD {
-  let r = z;
-  for (let k = 1; k < n; k++) r = cmulDD(r, z);
-  return r;
+  let r: CDD | null = null;
+  let b = z;
+  for (let e = n; e > 0; e >>= 1) {
+    if (e & 1) r = r ? cmulDD(r, b) : b;
+    if (e > 1) b = cmulDD(b, b);
+  }
+  return r ?? [ONE, ZERO];
 }
 
 /** One step of type t (must match escapeStep in the shader) in double-double. */
+/**
+ * Principal z^p for a non-integer p in float64 (same branch as the shader's cpow: argument in
+ * (−π, π]); the result goes back into double-double with a zero low part.
+ */
+function cpowFrac(z: CDD, p: number): CDD {
+  const x = z[0][0] + z[0][1];
+  const y = z[1][0] + z[1][1];
+  const r = Math.hypot(x, y);
+  if (r === 0) return [ZERO, ZERO];
+  const a = Math.atan2(y, x) * p;
+  const m = Math.pow(r, p);
+  return [
+    [m * Math.cos(a), 0],
+    [m * Math.sin(a), 0],
+  ];
+}
+
+/** One step of type t, power n (non-integer: float64 power, see cpowFrac). */
 function stepDD(z: CDD, c: CDD, t: number, n: number): CDD {
   if (t === T['Lambda (logistica)']) return cmulDD(c, cmulDD(z, [ddSub(ONE, z[0]), neg(z[1])]));
   let w = z;
@@ -149,7 +198,7 @@ function stepDD(z: CDD, c: CDD, t: number, n: number): CDD {
     w = [ddAbs(z[0]), z[1]];
     deg = 2;
   }
-  let q = cpowDD(w, deg);
+  let q = Number.isInteger(deg) ? cpowDD(w, deg) : cpowFrac(w, deg);
   if (t === T.Celtic) q = [ddAbs(q[0]), q[1]];
   else if (t === T.Buffalo) q = [ddAbs(q[0]), ddAbs(q[1])];
   else if (t === T.Perpendicolare) q = [q[0], neg(q[1])];
@@ -194,6 +243,8 @@ export interface ReferenceOrbits {
   crit: { start: number; len: number }[];
 }
 
+const juliaCritCache = new Map<string, Float32Array>();
+
 /** Lambda's bailout is raised in the shader (filled Julia set reaches about 1 + 1/|λ|). */
 function bailout2(p: Params, c: CDD): number {
   let bail = p.bailout;
@@ -215,21 +266,41 @@ export function referenceOrbit(p: Params): ReferenceOrbits {
   ];
   const critical: CDD = p.type === T['Lambda (logistica)'] ? [[0.5, 0], ZERO] : [ZERO, ZERO];
   const types = p.type === T['Ibrido alternato'] ? hybridSequence(p.hybrid) : [p.type];
-  const n = Math.round(p.power);
+  // Integer powers are kept exact (multiplications in double-double).
+  const n = isFractionalPower(p) ? p.power : Math.round(p.power);
   const c: CDD = p.julia ? [[p.juliaCx, 0], [flip * p.juliaCy, 0]] : center;
   const bail2 = bailout2(p, c);
   const parts: Float32Array[] = [p.julia ? orbit(center, c, maxIter, bail2, types, 0, n) : orbit(critical, c, maxIter, bail2, types, 0, n)];
   const crit: { start: number; len: number }[] = [];
   let offset = parts[0].length / 2;
+  // Phases whose rotated sequence is the same (e.g. "MBMB": 0 and 2) share one orbit.
+  const byRotation = new Map<string, { start: number; len: number }>();
   for (let k = 0; k < types.length; k++) {
-    if (k === 0 && !p.julia) {
-      crit.push({ start: 0, len: offset });
+    const rotation = [...types.slice(k), ...types.slice(0, k)].join();
+    const same = byRotation.get(rotation);
+    if (same) {
+      crit.push(same);
       continue;
     }
-    const o = orbit(critical, c, maxIter, bail2, types, k, n);
-    crit.push({ start: offset, len: o.length / 2 });
-    parts.push(o);
-    offset += o.length / 2;
+    let entry: { start: number; len: number };
+    if (k === 0 && !p.julia) {
+      entry = { start: 0, len: offset };
+    } else {
+      // Julia's critical orbits do not depend on the view centre: cached across pans.
+      const key = p.julia ? [p.type, n, rotation, p.juliaCx, p.juliaCy, maxIter, bail2].join() : '';
+      let o = key ? juliaCritCache.get(key) : undefined;
+      if (o) juliaCritCache.delete(key);
+      else o = orbit(critical, c, maxIter, bail2, types, k, n);
+      if (key) {
+        juliaCritCache.set(key, o);
+        if (juliaCritCache.size > 16) juliaCritCache.delete(juliaCritCache.keys().next().value!);
+      }
+      entry = { start: offset, len: o.length / 2 };
+      parts.push(o);
+      offset += o.length / 2;
+    }
+    byRotation.set(rotation, entry);
+    crit.push(entry);
   }
   const data = new Float32Array(offset * 2);
   let at = 0;

@@ -1,19 +1,25 @@
 import './style.css';
 import { CurveJob, clearCurveCanvas, drawCurveSegments } from './curveRenderer';
 import { CURVE_DEFS, buildCurve, clampDepth } from './curves';
-import { FLAME_RANDOM, IfsJob, boxCountPoints, ifsDef, ifsShape, samplePoints } from './ifs';
+import { ATTRACTORS, AttractorJob, attractorPoints, attractorShape, attrParams } from './attractors';
+import { isBuddha } from './buddhabrot';
+import { DensityJob } from './density';
+import { makeDensityJob } from './densityJobs';
+import { FLAME_RANDOM, boxCountPoints, ifsDef, ifsShape, samplePoints } from './ifs';
 import { analyse, boundaryMask, boxCountMask, boxCountPolyline, type DimensionResult } from './dimension';
 import { DimensionPanel } from './dimensionPanel';
 import { ExportJob, MAX_EXPORT_PIXELS, MAX_EXPORT_SIDE } from './export';
 import { GalleryStore, GalleryView, fileName, type SavedImage } from './gallery';
 import { buildGui } from './gui';
 import { canvasToBlob, downloadBlob, makeThumbnail, pixelsToCanvas } from './images';
-import { DF_MIN_SCALE, effectiveIter, isDeep, isDoubleFloat } from './deep';
+import { DEEP_FRAC_MIN_SCALE, DF_MIN_SCALE, effectiveIter, isDeep, isDoubleFloat } from './deep';
 import { attachInteraction, minScale } from './interaction';
 import {
   COMPLEX,
   CURVES,
   NATURE,
+  ORBITS,
+  isDensity,
   FRACTAL_TYPES,
   MIN_SCALE,
   NEWTON,
@@ -27,6 +33,8 @@ import {
 } from './params';
 import { Renderer, type RenderTarget } from './renderer';
 import { GpuPacer, RenderJob, planTiles, tileCost, tileSizeFor } from './scheduler';
+
+const NO_ATTRACTOR = 'Con questi parametri il punto cade in un punto fisso, in un ciclo o fugge: nessun attrattore da disegnare.';
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 const canvas = $<HTMLCanvasElement>('#view');
@@ -143,7 +151,7 @@ function undo(): void {
 // Complex family: RenderJob tiles into `view`, paced by GpuPacer. Curves: CurveJob draws
 // on the 2D canvas; IFS: IfsJob plays the chaos game into a histogram shown on the same
 // canvas. Any change replaces the job; Esc pauses it (and colour cycling).
-type ViewJob = RenderJob | CurveJob | IfsJob;
+type ViewJob = RenderJob | CurveJob | DensityJob;
 let viewJob: ViewJob | null = null;
 /** Last job that ran to completion: what a save during colour cycling refers to. */
 let lastDone: ViewJob | null = null;
@@ -201,12 +209,13 @@ function startViewJob(paused = false): void {
     lastCurveKey = key;
     viewJob = new CurveJob(path, snapshot, colorShift, animate, curveCanvasCleared);
     curveCanvasCleared = false;
-  } else if (params.family === NATURE) {
+  } else if (isDensity(params.family)) {
     const w = curveCanvas.width;
     const h = curveCanvas.height;
     // Only colours changed (palette, cycling): repaint the finished histogram instead of replaying it.
-    const reuse = prev instanceof IfsJob && prev.canRecolor(params, w, h) ? prev : undefined;
-    viewJob = new IfsJob(ifsShape(params.ifs, params.flameSeed), snapshot, colorShift, w, h, reuse);
+    const reuse = prev instanceof DensityJob && prev.canRecolor(params, w, h) ? prev : undefined;
+    viewJob = makeDensityJob(snapshot, colorShift, w, h, reuse);
+    if (viewJob instanceof AttractorJob && !viewJob.shape.ok && !reuse) toast(NO_ATTRACTOR);
     curveCanvasCleared = false; // the IFS paint covers the whole canvas
   } else {
     // Pan/zoom: show the old image moved into place at once, then refine on top of it.
@@ -329,6 +338,7 @@ const ui = buildGui(params, {
     invalidate();
   },
   exportPng: () => startExport(liveParams(), currentShift(), canvas.width, canvas.height),
+  notify: (message) => toast(message),
 });
 
 function resetView(): void {
@@ -568,7 +578,7 @@ function step(now: number): void {
   if (viewJob instanceof CurveJob && viewRunning()) {
     viewJob.step(curveCtx, curveCanvas.width, curveCanvas.height, 12);
     if (viewJob.done) onViewDone(viewJob);
-  } else if (viewJob instanceof IfsJob && viewRunning()) {
+  } else if (viewJob instanceof DensityJob && viewRunning()) {
     viewJob.step(curveCtx, 12);
     if (viewJob.done) onViewDone(viewJob);
   }
@@ -682,7 +692,7 @@ function updateStatus(): void {
     text = live = '';
   }
   if (viewJob instanceof CurveJob) text += ` · ${viewJob.path.drawn.toLocaleString('it-IT')} segmenti`;
-  if (viewJob instanceof IfsJob) text += ` · ${(viewJob.points / 1e6).toLocaleString('it-IT', { maximumFractionDigits: 1 })} M punti`;
+  if (viewJob instanceof DensityJob) text += ` · ${(viewJob.points / 1e6).toLocaleString('it-IT', { maximumFractionDigits: 1 })} M punti`;
   const iters = effectiveIter(params);
   const cost = relativeCost(params, canvas.width * canvas.height, iters);
   if (cost > 20 && state !== 'export') text += ` · calcolo ×${Math.round(cost)} più pesante della vista iniziale`;
@@ -712,10 +722,12 @@ function updateStatus(): void {
     warnedPrecision = true;
     toast(
       floor === MIN_SCALE
-        ? 'Zoom massimo per questo frattale: lo zoom profondo richiede un esponente intero.'
+        ? 'Zoom massimo per questo frattale: Gorgo ha lo zoom profondo solo con esponente intero.'
         : floor === DF_MIN_SCALE
-          ? 'Zoom massimo in doppia precisione raggiunto (×10¹¹).'
-          : 'Zoom massimo raggiunto (×10²⁸): oltre serve più precisione numerica.',
+          ? 'Zoom massimo in doppia precisione raggiunto (×10¹⁰).'
+          : floor === DEEP_FRAC_MIN_SCALE
+            ? 'Zoom massimo con esponente non intero raggiunto (×10¹³). Con esponente intero si arriva a ×10²⁸.'
+            : 'Zoom massimo raggiunto (×10²⁸): oltre serve più precisione numerica.',
     );
   } else if (params.scale > floor * 1.5) {
     warnedPrecision = false;
@@ -744,11 +756,34 @@ let shownCurveDim = '';
 
 function curveDimKey(): string {
   if (params.family === NATURE) return `ifs:${params.ifs}${params.ifs === FLAME_RANDOM ? `#${params.flameSeed}` : ''}`;
+  if (params.family === ORBITS) return `orbit:${params.attractor}:${[params.attrA, params.attrB, params.attrC, params.attrD].join()}`;
   return `${params.curve}@${clampDepth(CURVE_DEFS[params.curve], params.curveDepth)}`;
 }
 
 /** Box counting for the CPU families; the inputs are captured, params may change meanwhile. */
 function cpuDimension(p: Params): DimensionResult {
+  if (p.family === ORBITS) {
+    if (isBuddha(p.attractor)) {
+      throw new Error(
+        'La Buddhabrot è una densità di orbite, non un insieme con un bordo netto: non ha una dimensione da box-counting. ' +
+          'Per la dimensione del bordo usa il Mandelbrot nel piano complesso.',
+      );
+    }
+    const def = ATTRACTORS[p.attractor];
+    const prm = attrParams(p);
+    if (!attractorShape(p.attractor, prm).ok) throw new Error(NO_ATTRACTOR);
+    // The known dimension holds for the classic parameters only.
+    const classic = prm.every((v, i) => v === def.defaults[i]);
+    const N = 2_000_000;
+    return analyse(
+      boxCountPoints(attractorPoints(p.attractor, prm, N)),
+      `Box-counting su ${N.toLocaleString('it-IT')} punti dell’orbita. Si contano le caselle di lato ε ` +
+        'che contengono punti; D è la pendenza della retta. I punti grigi sono scale così fini che i punti ' +
+        'non bastano a riempire le caselle.',
+      classic ? def.dimension : undefined,
+      def.note,
+    );
+  }
   if (p.family === NATURE) {
     const def = ifsDef(p.ifs, p.flameSeed);
     const N = 2_000_000;
@@ -935,7 +970,10 @@ function startExport(p: Params, shift: number, baseW: number, baseH: number): vo
     return toast(`${w}×${h} è troppo grande: scegli una dimensione minore o riduci la risoluzione.`, 'error');
   }
   if (p.family === CURVES) return void exportCurve(structuredClone(p), shift, w, h);
-  if (p.family === NATURE) return void exportIfs(structuredClone(p), shift, w, h);
+  if (isDensity(p.family)) {
+    if (p.family === ORBITS && !isBuddha(p.attractor) && !attractorShape(p.attractor, attrParams(p)).ok) return toast(NO_ATTRACTOR);
+    return void exportIfs(structuredClone(p), shift, w, h);
+  }
   try {
     exportJob = new ExportJob(renderer, structuredClone(p), shift, w, h);
   } catch (e) {
@@ -981,7 +1019,7 @@ async function exportIfs(p: Params, shift: number, w: number, h: number): Promis
     out.height = h;
     const ctx = out.getContext('2d');
     if (!ctx) throw new Error(`Il browser non riesce a creare un'immagine ${w}×${h}.`);
-    const job = new IfsJob(ifsShape(p.ifs, p.flameSeed), p, shift, w, h, undefined, IFS_EXPORT_MAX_POINTS);
+    const job = makeDensityJob(p, shift, w, h, undefined, IFS_EXPORT_MAX_POINTS);
     job.previewPaints = false;
     let shownPct = -1;
     while (!job.done) {

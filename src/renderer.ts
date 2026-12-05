@@ -229,6 +229,7 @@ export class Renderer {
     gl.uniform1i(this.u('u_type'), p.type);
     gl.uniform1i(this.u('u_julia'), p.julia ? 1 : 0);
     gl.uniform2f(this.u('u_juliaC'), p.juliaCx, p.juliaCy);
+    gl.uniform2f(this.u('u_juliaCLo'), p.juliaCx - Math.fround(p.juliaCx), p.juliaCy - Math.fround(p.juliaCy));
     gl.uniform1f(this.u('u_power'), p.power);
     gl.uniform1i(this.u('u_maxIter'), effectiveIter(p));
     const ref = this.bindReference(p);
@@ -249,6 +250,7 @@ export class Renderer {
     gl.uniform1f(this.u('u_bailout'), p.bailout);
     gl.uniform1f(this.u('u_relax'), p.relax);
     gl.uniform2f(this.u('u_phoenixP'), p.phoenixPx, p.phoenixPy);
+    gl.uniform2f(this.u('u_phoenixPLo'), p.phoenixPx - Math.fround(p.phoenixPx), p.phoenixPy - Math.fround(p.phoenixPy));
     const seq = hybridSequence(p.hybrid);
     const padded = new Int32Array(HYBRID_MAX);
     padded.set(seq);
