@@ -1,7 +1,59 @@
 import vertSrc from './shaders/fullscreen.vert.glsl?raw';
 import fragSrc from './shaders/fractal.frag.glsl?raw';
-import { REF_TEX_WIDTH, centerDelta, effectiveIter, isDeep, isDoubleFloat, referenceOrbit, type ReferenceOrbits } from './deep';
-import { HYBRID_MAX, hybridSequence, type Params } from './params';
+import { MAX_ITER, REF_TEX_WIDTH, centerDelta, effectiveIter, isDeep, isDoubleFloat, isExt, isFractionalPower, mirrorable, needsDDPower, refBits, refOffset, referenceOrbit, type ReferenceOrbits } from './deep';
+import { buildBla } from './bla';
+import { pow2, toDouble } from './fixed';
+
+/** Reference orbits uploaded as a texture, with what they were computed for. */
+interface CachedRef extends ReferenceOrbits {
+  tex: WebGLTexture;
+  /** BLA tables for these orbits, built for pixel offsets up to 2^dcLog (Julia: any). */
+  bla?: { tex: WebGLTexture; dcLog: number; starts: Map<number, number> };
+  /** Everything but the view the orbits depend on. */
+  family: string;
+  /** False when an orbit escapes at once: nothing to perturb around. */
+  usable: boolean;
+}
+
+/** What the shader needs of the bound reference for one draw. */
+interface BoundRef {
+  len: number;
+  crit: { start: number; len: number }[];
+  /** View centre − reference point. */
+  offset: [number, number];
+  mirror: boolean;
+  ext: boolean;
+  /** Table start of each critical orbit (rebasing target), when BLA is on. */
+  bla: number[] | null;
+}
+
+/** Texture of `texels` RGBA32F texels, REF_TEX_WIDTH wide. */
+function floatTexture(gl: WebGL2RenderingContext, src: Float32Array): WebGLTexture {
+  const texels = src.length / 4;
+  const rows = Math.max(1, Math.ceil(texels / REF_TEX_WIDTH));
+  const data = new Float32Array(REF_TEX_WIDTH * rows * 4);
+  data.set(src);
+  const tex = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, REF_TEX_WIDTH, rows, 0, gl.RGBA, gl.FLOAT, data);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  return tex;
+}
+
+/**
+ * BLA skips iterations: only with a holomorphic-or-folded integer power (non-integer powers
+ * have the branch cut) and smooth colouring (orbit traps and stripes need every z).
+ */
+const blaApplies = (p: Params) => !isFractionalPower(p) && p.colorMode === COLOR_MODES['Smooth (iterazioni)'];
+
+/** Splits x into a float32 mantissa in [1, 2) and an integer exponent (x = m · 2^e). */
+function floatExp(x: number): [number, number] {
+  if (x === 0) return [0, -1e7];
+  const e = Math.floor(Math.log2(Math.abs(x)));
+  return [x * pow2(-e), e];
+}
+import { COLOR_MODES, FRACTAL_TYPES, HYBRID_MAX, hybridSequence, type Params } from './params';
 
 export interface DrawOptions {
   /** Added to the palette offset (colour cycling). */
@@ -50,7 +102,7 @@ export class Renderer {
     this.emptyRef = gl.createTexture()!;
     // The sampler must always see a complete texture, deep or not.
     gl.bindTexture(gl.TEXTURE_2D, this.emptyRef);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, 1, 1, 0, gl.RG, gl.FLOAT, new Float32Array(2));
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1, 1, 0, gl.RGBA, gl.FLOAT, new Float32Array(4));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.bindTexture(gl.TEXTURE_2D, null);
@@ -61,44 +113,85 @@ export class Renderer {
    * Reference orbits by key, most recent last. View, export and analysis jobs can run at once
    * with different params: one entry each avoids recomputing an orbit every frame.
    */
-  private readonly refs = new Map<string, { tex: WebGLTexture; orbits: Omit<ReferenceOrbits, 'data'> | null }>();
+  private readonly refs: CachedRef[] = [];
 
   /**
    * Binds the reference orbits for `p` on unit 0; null when not deep, or when an orbit escapes
    * at once (Julia centre outside the set, c beyond the bailout): nothing to perturb around.
+   *
+   * Orbits are reused while their point stays within a few view heights of the centre (any
+   * point works with rebasing; a near one keeps the offsets small) and they have enough
+   * iterations and precision: pans and small zooms do not recompute them, which matters for
+   * the fixed-point orbits of extreme zooms (up to about a second).
    */
-  private bindReference(p: Params): Omit<ReferenceOrbits, 'data'> | null {
+  private bindReference(p: Params, res: [number, number]): BoundRef | null {
     const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.emptyRef);
     gl.activeTexture(gl.TEXTURE0);
     if (!isDeep(p)) {
       gl.bindTexture(gl.TEXTURE_2D, this.emptyRef);
       return null;
     }
-    const key = [p.type, p.power, p.hybrid, p.centerX, p.centerXLo, p.centerY, p.centerYLo, p.julia, p.juliaCx, p.juliaCy, effectiveIter(p), p.bailout].join();
-    let ref = this.refs.get(key);
-    if (ref) {
-      this.refs.delete(key);
+    const family = [p.type, p.power, p.hybrid, p.julia, p.juliaCx, p.juliaCy, p.bailout].join();
+    const iter = effectiveIter(p);
+    const ext = isExt(p);
+    const bits = refBits(p);
+    const ddPower = needsDDPower(p);
+    // Non-integer power on the real axis: keep the reference there (pixels are mirrored onto it).
+    const onAxis = mirrorable(p) && p.centerY === 0 && p.centerYLo === 0;
+    const fits = (r: CachedRef) => {
+      if (r.family !== family || r.ext !== ext || r.bits < bits - 32) return false;
+      if (ddPower && !r.ddPower) return false;
+      if (r.iter < iter && r.len === r.iter + 1) return false;
+      if (onAxis && r.y !== 0n) return false;
+      const [dx, dy] = refOffset(p, r);
+      return Math.hypot(dx, dy) <= 3 * p.scale;
+    };
+    let i = this.refs.findIndex(fits);
+    let ref: CachedRef;
+    if (i >= 0) {
+      ref = this.refs.splice(i, 1)[0];
     } else {
-      const orbits = referenceOrbit(p);
-      const rows = Math.ceil(orbits.data.length / 2 / REF_TEX_WIDTH);
-      const data = new Float32Array(REF_TEX_WIDTH * rows * 2);
-      data.set(orbits.data);
-      const tex = gl.createTexture()!;
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, REF_TEX_WIDTH, rows, 0, gl.RG, gl.FLOAT, data);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      // Some headroom, so zooming in a little does not recompute at once.
+      const orbits = referenceOrbit(p, Math.min(MAX_ITER, Math.ceil(iter * 1.25)));
       const usable = orbits.len >= 2 && orbits.crit.every((o) => o.len >= 2);
-      ref = { tex, orbits: usable ? { len: orbits.len, crit: orbits.crit } : null };
-      if (this.refs.size >= 3) {
-        const [oldKey, old] = this.refs.entries().next().value!;
+      ref = { ...orbits, tex: floatTexture(gl, orbits.data), family, usable };
+      if (this.refs.length >= 3) {
+        const old = this.refs.shift()!;
         gl.deleteTexture(old.tex);
-        this.refs.delete(oldKey);
+        if (old.bla) gl.deleteTexture(old.bla.tex);
       }
     }
-    this.refs.set(key, ref);
+    this.refs.push(ref);
     gl.bindTexture(gl.TEXTURE_2D, ref.tex);
-    return ref.orbits;
+    if (!ref.usable) return null;
+    const offset = refOffset(p, ref);
+    let bla: number[] | null = null;
+    if (blaApplies(p)) {
+      // Largest pixel offset from the reference point (Julia: dc = 0, any table works).
+      const dcLog = p.julia ? -Infinity : Math.log2(Math.hypot(...offset) + p.scale * Math.hypot(res[0] / res[1], 1) * 1.01);
+      if (!ref.bla || dcLog > ref.bla.dcLog) {
+        if (ref.bla) gl.deleteTexture(ref.bla.tex);
+        // Built with some room, so zooming out a little keeps the table.
+        const built = p.julia ? -Infinity : dcLog + 1;
+        const types = p.type === FRACTAL_TYPES['Ibrido alternato'] ? hybridSequence(p.hybrid) : [p.type];
+        const orbits = [{ start: 0, len: ref.len, phase: 0 }, ...ref.crit.map((o, k) => ({ ...o, phase: k }))];
+        const flip = p.type === FRACTAL_TYPES['Burning Ship'] || p.type === FRACTAL_TYPES.Buffalo ? -1 : 1;
+        // The map's c for Lambda: the Julia constant, or the reference point.
+        const C: [number, number] = p.julia ? [p.juliaCx, flip * p.juliaCy] : [toDouble(ref.x, ref.bits), flip * toDouble(ref.y, ref.bits)];
+        const table = buildBla(ref.data, orbits, (phase, m) => types[(phase + m) % types.length], Math.round(p.power), C, built);
+        ref.bla = { tex: floatTexture(gl, table.data), dcLog: built, starts: table.starts };
+      }
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, ref.bla.tex);
+      gl.activeTexture(gl.TEXTURE0);
+      // Creating the table texture bound it to unit 0, in place of the reference orbit.
+      gl.bindTexture(gl.TEXTURE_2D, ref.tex);
+      const starts = ref.bla.starts;
+      bla = ref.crit.map((o) => starts.get(o.start) ?? 0);
+    }
+    return { len: ref.len, crit: ref.crit, offset, mirror: mirrorable(p) && ref.y === 0n, ext, bla };
   }
 
   /** Largest render target side this GPU accepts. */
@@ -222,6 +315,10 @@ export class Renderer {
     gl.uniform2f(this.u('u_centerLo'), p.centerX - cx + p.centerXLo, p.centerY - cy + p.centerYLo);
     gl.uniform1ui(this.u('u_zero'), 0);
     gl.uniform1f(this.u('u_scale'), p.scale);
+    // The scale as mantissa and exponent: float32 cannot hold it below 1e-38.
+    const [scaleM, scaleE] = floatExp(p.scale);
+    gl.uniform1f(this.u('u_scaleM'), scaleM);
+    gl.uniform1f(this.u('u_scaleE'), scaleE);
     gl.uniform1f(this.u('u_rotation'), (p.rotation * Math.PI) / 180);
     gl.uniform1i(this.u('u_samples'), o.samples);
     gl.uniform1i(this.u('u_classify'), o.classify ? 1 : 0);
@@ -232,12 +329,24 @@ export class Renderer {
     gl.uniform2f(this.u('u_juliaCLo'), p.juliaCx - Math.fround(p.juliaCx), p.juliaCy - Math.fround(p.juliaCy));
     gl.uniform1f(this.u('u_power'), p.power);
     gl.uniform1i(this.u('u_maxIter'), effectiveIter(p));
-    const ref = this.bindReference(p);
+    const ref = this.bindReference(p, res);
     gl.uniform1i(this.u('u_deep'), ref ? 1 : 0);
+    gl.uniform1i(this.u('u_ext'), ref?.ext ? 1 : 0);
+    gl.uniform1i(this.u('u_mirror'), ref?.mirror ? 1 : 0);
+    // Offset of the view centre from the reference point, as floatexp (vec2 mantissa, exponent).
+    const [ox, oy] = ref?.offset ?? [0, 0];
+    const big = Math.max(Math.abs(ox), Math.abs(oy));
+    const [, oe] = floatExp(big);
+    gl.uniform3f(this.u('u_refOffset'), big ? ox * pow2(-oe) : 0, big ? oy * pow2(-oe) : 0, oe);
     // Double-float for the types perturbation cannot do, and as a fallback when it has no
     // usable reference orbit (an orbit escaping at once).
     gl.uniform1i(this.u('u_df'), isDoubleFloat(p) || (isDeep(p) && !ref) ? 1 : 0);
     gl.uniform1i(this.u('u_ref'), 0);
+    gl.uniform1i(this.u('u_bla'), 1);
+    gl.uniform1i(this.u('u_blaOn'), ref?.bla ? 1 : 0);
+    const blaStarts = new Int32Array(HYBRID_MAX);
+    ref?.bla?.forEach((s, k) => (blaStarts[k] = s));
+    gl.uniform1iv(this.u('u_critBla'), blaStarts);
     gl.uniform1i(this.u('u_refLen'), ref?.len ?? 0);
     const starts = new Int32Array(HYBRID_MAX);
     const lens = new Int32Array(HYBRID_MAX);

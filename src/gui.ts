@@ -14,12 +14,13 @@ export interface GuiActions {
   /** Jump to one of PLACES. */
   goTo(place: string): void;
   exportPng(): void;
+  /** Zoom video from the starting view to the current one (WebM). */
+  exportVideo(): void;
   /** Short message to the user. */
   notify(message: string): void;
 }
 
 const ATTR_KEYS = ['attrA', 'attrB', 'attrC', 'attrD'] as const;
-type AttrKey = (typeof ATTR_KEYS)[number];
 
 export interface ParamsGui {
   gui: GUI;
@@ -43,7 +44,7 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
   gui.onChange((e) => {
     // Buttons and menus with their own action; export size does not affect the view. The flame
     // seed builds a new flame at every value: it applies on release (onFinishChange below).
-    if (typeof e.value === 'function' || e.property === 'exportScale' || e.object === nav || e.property === 'flameSeed' || ATTR_KEYS.includes(e.property as AttrKey)) return;
+    if (typeof e.value === 'function' || e.property === 'exportScale' || e.property === 'videoSpeed' || e.object === nav || e.property === 'flameSeed' || e.object === attrUi) return;
     // Typing a centre by hand replaces the whole double-double value.
     if (e.property === 'centerX') p.centerXLo = 0;
     if (e.property === 'centerY') p.centerYLo = 0;
@@ -141,9 +142,14 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     actions.resetView();
     refresh();
   });
-  // Each new parameter set costs a framing pass (~30 ms): sliders apply on release.
+  // Each new parameter set costs a framing pass (~30 ms): the sliders edit a copy, applied to
+  // params on release, so no job (colour cycling included) sees a value mid-drag.
+  const attrUi = { attrA: p.attrA, attrB: p.attrB, attrC: p.attrC, attrD: p.attrD };
+  const syncAttrUi = () => ATTR_KEYS.forEach((k) => (attrUi[k] = p[k]));
   const attrCtls = ATTR_KEYS.map((k) =>
-    tip(fOrbits.add(p, k, -3, 3, 0.001), 'Parametro dell’attrattore: piccoli cambi possono trasformare la figura (o farla collassare in pochi punti).').onFinishChange(() => {
+    tip(fOrbits.add(attrUi, k, -3, 3, 0.001), 'Parametro dell’attrattore: piccoli cambi possono trasformare la figura (o farla collassare in pochi punti).').onFinishChange(() => {
+      if (p[k] === attrUi[k]) return;
+      p[k] = attrUi[k];
       actions.resetView();
       actions.changed();
     }),
@@ -155,6 +161,7 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
       setAttr(prm);
       actions.resetView();
       actions.changed();
+      syncAttrUi();
       attrCtls.forEach((c) => c.updateDisplay());
     },
     reset: () => {
@@ -163,6 +170,7 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
       setAttr(def.defaults);
       actions.resetView();
       actions.changed();
+      syncAttrUi();
       attrCtls.forEach((c) => c.updateDisplay());
     },
   };
@@ -377,6 +385,14 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     'Moltiplicatore rispetto ai pixel della vista.',
   );
   fExport.add({ save: () => actions.exportPng() }, 'save').name('Esporta HD');
+  const speedCtl = tip(
+    fExport.add(p, 'videoSpeed', { 'Lenta (1,4× al secondo)': 0.5, 'Media (2× al secondo)': 1, 'Veloce (4× al secondo)': 2, 'Molto veloce (16× al secondo)': 4 }).name('Velocità video'),
+    "Di quanto si ingrandisce l'immagine ogni secondo di video.",
+  );
+  const videoCtl = tip(
+    fExport.add({ video: () => actions.exportVideo() }, 'video').name('Video zoom (WebM)'),
+    'Video che parte dalla vista iniziale e zooma fino alla vista attuale. Esc annulla.',
+  );
 
   function markCustomPalette(): void {
     preset.palette = CUSTOM;
@@ -384,6 +400,9 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
   }
 
   function refresh(): void {
+    // The zoom video renders keyframes with the shader: complex family only.
+    speedCtl.show(p.family === COMPLEX);
+    videoCtl.show(p.family === COMPLEX);
     const curves = p.family === CURVES;
     // Curves and IFS are drawn on the CPU: none of the complex-plane controls apply.
     const planar = p.family !== COMPLEX;
@@ -441,6 +460,7 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     for (const c of lightCtls) c.show(shadable);
     edgesCtl.show(shadable);
     samplesCtl.show(!planar);
+    syncAttrUi(); // undo, restore and the shape menu change params behind the sliders
     gui.controllersRecursive().forEach((c) => c.updateDisplay());
   }
 

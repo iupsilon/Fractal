@@ -1,4 +1,5 @@
 import { CURVE_DEFS, DEFAULT_CURVE } from './curves';
+import { isDecimal } from './fixed';
 import { ATTRACTORS, DEFAULT_ATTRACTOR } from './attractors';
 import { BUDDHA_NAMES } from './buddhabrot';
 import { DEFAULT_IFS, IFS_NAMES } from './ifs';
@@ -132,6 +133,13 @@ export interface Params {
   centerY: number;
   centerXLo: number;
   centerYLo: number;
+  /**
+   * Exact centre beyond double-double (deep.ts EXT_SCALE), as decimal strings; '' when unused.
+   * Valid only while centerX/centerXLo still equal its rounding (deep.ts bigCenter): setting
+   * the double-double centre directly (places, typing, restore) silently retires it.
+   */
+  centerXBig: string;
+  centerYBig: string;
   scale: number;
   rotation: number; // degrees
   samples: number;
@@ -159,18 +167,20 @@ export interface Params {
   kaleido: number; // mirror wedges around the centre, 1 = off
   // export
   exportScale: number;
+  /** Zoom video: doublings of the zoom per second. */
+  videoSpeed: number;
 }
 
 /** Below this the plain float32 shader pixelates (deep zoom goes further, see deep.ts). */
 export const MIN_SCALE = 2e-5;
 /** Absolute floor, reached only with perturbation (deep.ts DEEP_MIN_SCALE). */
-export const MIN_SCALE_DEEP = 1e-28;
+export const MIN_SCALE_DEEP = 1e-300;
 export const MAX_SCALE = 20;
 
-type View = { centerX: number; centerY: number; centerXLo: number; centerYLo: number; scale: number };
+type View = { centerX: number; centerY: number; centerXLo: number; centerYLo: number; centerXBig: string; centerYBig: string; scale: number };
 
 export function defaultView(p: Pick<Params, 'family' | 'type' | 'julia'>): View {
-  const v = (centerX: number, centerY: number, scale: number): View => ({ centerX, centerY, centerXLo: 0, centerYLo: 0, scale });
+  const v = (centerX: number, centerY: number, scale: number): View => ({ centerX, centerY, centerXLo: 0, centerYLo: 0, centerXBig: '', centerYBig: '', scale });
   if (p.family !== COMPLEX) return v(0.5, 0.5, 0.62);
   if (p.type === LAMBDA) return p.julia ? v(0.5, 0, 1.2) : v(1, 0, 3.2);
   if (isMagnet(p.type)) return p.julia ? v(1, 0, 2.5) : v(1.4, 0, 2.6);
@@ -246,6 +256,7 @@ export function createDefaultParams(): Params {
     edges: 0,
     kaleido: 1,
     exportScale: 2,
+    videoSpeed: 1,
   };
 }
 
@@ -285,6 +296,8 @@ export function sanitizeParams(p: Params): void {
   p.type = oneOf(p.type, Object.values(FRACTAL_TYPES), def.type);
   p.colorMode = oneOf(p.colorMode, Object.values(COLOR_MODES), def.colorMode);
   p.power = clamp(p.power, 1.5, 8);
+  // Nearly integer: the shader and deep.ts must agree on integer vs fractional power.
+  if (Math.abs(p.power - Math.round(p.power)) < 1e-6) p.power = Math.round(p.power);
   p.maxIter = Math.round(clamp(p.maxIter, 16, 5000));
   p.bailout = clamp(p.bailout, 2, 1000);
   p.relax = clamp(p.relax, 0.1, 2);
@@ -313,6 +326,7 @@ export function sanitizeParams(p: Params): void {
   p.samples = oneOf(p.samples, [1, 2, 3, 4], def.samples);
   p.resolutionScale = clamp(p.resolutionScale, 0.25, 2);
   p.exportScale = oneOf(p.exportScale, [1, 2, 4], def.exportScale);
+  p.videoSpeed = oneOf(p.videoSpeed, [0.5, 1, 2, 4], def.videoSpeed);
   p.colorFreq = clamp(p.colorFreq, 0.05, 4);
   p.colorOffset = clamp(p.colorOffset, 0, 1);
   p.cycleSpeed = clamp(p.cycleSpeed, -1, 1);
@@ -326,6 +340,7 @@ export function sanitizeParams(p: Params): void {
   p.kaleido = Math.round(clamp(p.kaleido, 1, 16));
   if (!Number.isFinite(p.centerXLo)) p.centerXLo = 0;
   if (!Number.isFinite(p.centerYLo)) p.centerYLo = 0;
+  if (!isDecimal(p.centerXBig) || !isDecimal(p.centerYBig)) p.centerXBig = p.centerYBig = '';
 }
 
 /** Famous Mandelbrot locations (power 2). */

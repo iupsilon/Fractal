@@ -23,6 +23,8 @@ export class ExportJob {
     colorShift: number,
     readonly width: number,
     readonly height: number,
+    /** Fewest samples per pixel side (PNG exports: 2, for clean edges). */
+    minSamples = 2,
   ) {
     this.out = document.createElement('canvas');
     this.out.width = width;
@@ -30,7 +32,7 @@ export class ExportJob {
     const ctx = this.out.getContext('2d');
     if (!ctx) throw new Error(`Il browser non riesce a creare un'immagine ${width}×${height}: scegli una dimensione minore.`);
     this.ctx = ctx;
-    const samples = Math.max(2, params.samples);
+    const samples = Math.max(minSamples, params.samples);
     const size = tileSizeFor(params, samples);
     this.job = new RenderJob(planTiles(width, height, size, [samples]), params, colorShift);
     this.target = renderer.createTarget(size, size);

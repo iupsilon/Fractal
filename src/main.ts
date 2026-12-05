@@ -9,6 +9,7 @@ import { FLAME_RANDOM, boxCountPoints, ifsDef, ifsShape, samplePoints } from './
 import { analyse, boundaryMask, boxCountMask, boxCountPolyline, type DimensionResult } from './dimension';
 import { DimensionPanel } from './dimensionPanel';
 import { ExportJob, MAX_EXPORT_PIXELS, MAX_EXPORT_SIDE } from './export';
+import { VIDEO_FPS, ZoomVideoJob, videoKeyframes, videoSupported } from './video';
 import { GalleryStore, GalleryView, fileName, type SavedImage } from './gallery';
 import { buildGui } from './gui';
 import { canvasToBlob, downloadBlob, makeThumbnail, pixelsToCanvas } from './images';
@@ -34,6 +35,7 @@ import {
 import { Renderer, type RenderTarget } from './renderer';
 import { GpuPacer, RenderJob, planTiles, tileCost, tileSizeFor } from './scheduler';
 
+let lastNoAttractor = '';
 const NO_ATTRACTOR = 'Con questi parametri il punto cade in un punto fisso, in un ciclo o fugge: nessun attrattore da disegnare.';
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
@@ -156,6 +158,8 @@ let viewJob: ViewJob | null = null;
 /** Last job that ran to completion: what a save during colour cycling refers to. */
 let lastDone: ViewJob | null = null;
 let exportJob: ExportJob | null = null;
+/** Zoom video being rendered (keyframes through the pacer, frames encoded in between). */
+let videoJob: ZoomVideoJob | null = null;
 let encoding = false;
 let restartPending = true;
 /** Next job starts with a 1-sample pass, so a rough image appears quickly. */
@@ -183,7 +187,7 @@ function invalidate(record = true): void {
 
 /** True when `a` and `b` differ only in centre and scale (pan/zoom). */
 function onlyViewChanged(a: Params, b: Params): boolean {
-  const strip = (p: Params) => JSON.stringify({ ...p, centerX: 0, centerY: 0, centerXLo: 0, centerYLo: 0, scale: 0 });
+  const strip = (p: Params) => JSON.stringify({ ...p, centerX: 0, centerY: 0, centerXLo: 0, centerYLo: 0, centerXBig: '', centerYBig: '', scale: 0 });
   return strip(a) === strip(b);
 }
 
@@ -215,7 +219,9 @@ function startViewJob(paused = false): void {
     // Only colours changed (palette, cycling): repaint the finished histogram instead of replaying it.
     const reuse = prev instanceof DensityJob && prev.canRecolor(params, w, h) ? prev : undefined;
     viewJob = makeDensityJob(snapshot, colorShift, w, h, reuse);
-    if (viewJob instanceof AttractorJob && !viewJob.shape.ok && !reuse) toast(NO_ATTRACTOR);
+    // Once per parameter set, not at every pan or zoom step.
+    if (viewJob instanceof AttractorJob && !viewJob.shape.ok && viewJob.shape.key !== lastNoAttractor) toast(NO_ATTRACTOR);
+    lastNoAttractor = viewJob instanceof AttractorJob && !viewJob.shape.ok ? viewJob.shape.key : '';
     curveCanvasCleared = false; // the IFS paint covers the whole canvas
   } else {
     // Pan/zoom: show the old image moved into place at once, then refine on top of it.
@@ -279,6 +285,12 @@ function stop(): void {
     toast('Esportazione annullata');
     return;
   }
+  if (videoJob) {
+    videoJob.cancel();
+    videoJob = null;
+    toast('Video annullato');
+    return;
+  }
   if (analysis) {
     cancelAnalysis();
     dimension.message('Calcolo annullato.');
@@ -301,7 +313,7 @@ function resume(): void {
   lastCycleStep = performance.now();
 }
 
-const canStop = () => !!ifsExport || !!exportJob || !!analysis || viewRunning() || (animating() && !animationPaused);
+const canStop = () => !!ifsExport || !!exportJob || !!videoJob || !!analysis || viewRunning() || (animating() && !animationPaused);
 const canResume = () => (!!viewJob && viewJob.paused && !viewJob.done) || (animating() && animationPaused);
 
 function showFamily(): void {
@@ -338,6 +350,7 @@ const ui = buildGui(params, {
     invalidate();
   },
   exportPng: () => startExport(liveParams(), currentShift(), canvas.width, canvas.height),
+  exportVideo: () => void startVideo(liveParams(), currentShift()),
   notify: (message) => toast(message),
 });
 
@@ -523,6 +536,10 @@ canvas.addEventListener('webglcontextlost', (e) => {
   contextLost = true;
   contextLosses++;
   exportJob = null;
+  if (videoJob) {
+    videoJob.cancel();
+    videoJob = null;
+  }
   if (analysis) dimension.message('Calcolo interrotto dal reset della GPU.');
   cancelAnalysis();
   viewJob = null;
@@ -564,6 +581,8 @@ function frame(now: number): void {
     // Never let one failure kill the loop: drop export and analysis, report.
     exportJob?.dispose();
     exportJob = null;
+    videoJob?.cancel();
+    videoJob = null;
     if (analysis) dimension.message('Calcolo interrotto da un errore.');
     cancelAnalysis();
     toastError(e);
@@ -591,7 +610,7 @@ function step(now: number): void {
     if (viewJob instanceof RenderJob && viewRunning()) {
       const job = viewJob;
       let used = 0;
-      const share = exportJob || analysis ? Math.max(1, budget * 0.25) : budget;
+      const share = exportJob || videoJob || analysis ? Math.max(1, budget * 0.25) : budget;
       for (let t = job.peek(); t && (used === 0 || used + tileCost(t, job.params) <= share); t = job.peek()) {
         job.take();
         used += tileCost(t, job.params);
@@ -619,6 +638,12 @@ function step(now: number): void {
       exportJob.step(Math.max(1, budget));
       worked = true;
       if (exportJob.job.done) void finishExport(exportJob);
+    }
+
+    if (videoJob) {
+      videoJob.step(Math.max(1, budget));
+      worked = true;
+      if (videoJob.done) void finishVideo(videoJob);
     }
 
     if (worked) pacer.submitted(now);
@@ -666,6 +691,12 @@ function updateStatus(): void {
     state = 'export';
     text = `Esportazione ${exportJob.width}×${exportJob.height}: ${Math.floor(value * 100)}% · Esc annulla`;
     live = 'Esportazione in corso';
+  } else if (videoJob) {
+    value = videoJob.progress;
+    state = 'export';
+    const mb = (videoJob.encodedBytes / 1e6).toLocaleString('it-IT', { maximumFractionDigits: 1 });
+    text = `Video ${videoJob.width}×${videoJob.height}: fotogramma chiave ${videoJob.keyframeNumber}/${videoJob.keyframes + 1} · ${Math.floor(value * 100)}% · ${mb} MB · Esc annulla`;
+    live = 'Video in corso';
   } else if (ifsExport) {
     value = ifsExport.progress;
     state = 'export';
@@ -673,7 +704,7 @@ function updateStatus(): void {
     live = 'Esportazione in corso';
   } else if (encoding) {
     state = 'export';
-    text = live = 'Codifica PNG…';
+    text = live = 'Codifica del file…';
   } else if (viewJob && !viewJob.done && !(breathing() && !animationPaused && !viewJob.paused)) {
     value = viewJob.progress;
     state = viewJob.paused ? 'paused' : 'running';
@@ -714,7 +745,7 @@ function updateStatus(): void {
   btnRun.disabled = !canStop() && !canResume();
   btnRun.classList.toggle('active', canStop());
   btnUndo.disabled = history.length === 0 && JSON.stringify(params) === JSON.stringify(committed);
-  btnExport.disabled = !!exportJob || encoding;
+  btnExport.disabled = !!exportJob || !!videoJob || encoding;
   btnExport.title = `Calcola e scarica un PNG ${canvas.width * params.exportScale}×${canvas.height * params.exportScale} (E)`;
 
   const floor = minScale(params);
@@ -726,8 +757,8 @@ function updateStatus(): void {
         : floor === DF_MIN_SCALE
           ? 'Zoom massimo in doppia precisione raggiunto (×10¹⁰).'
           : floor === DEEP_FRAC_MIN_SCALE
-            ? 'Zoom massimo con esponente non intero raggiunto (×10¹³). Con esponente intero si arriva a ×10²⁸.'
-            : 'Zoom massimo raggiunto (×10²⁸): oltre serve più precisione numerica.',
+            ? 'Zoom massimo con esponente non intero raggiunto (×10²⁸). Con esponente intero si arriva a ×10³⁰⁰.'
+            : 'Zoom massimo raggiunto (×10³⁰⁰).',
     );
   } else if (params.scale > floor * 1.5) {
     warnedPrecision = false;
@@ -963,7 +994,7 @@ async function saveView(): Promise<void> {
 }
 
 function startExport(p: Params, shift: number, baseW: number, baseH: number): void {
-  if (exportJob || encoding) return toast('Esportazione già in corso');
+  if (exportJob || videoJob || encoding) return toast('Esportazione già in corso');
   const w = baseW * params.exportScale;
   const h = baseH * params.exportScale;
   if (w * h > MAX_EXPORT_PIXELS || Math.max(w, h) > MAX_EXPORT_SIDE) {
@@ -1045,6 +1076,42 @@ async function finishExport(job: ExportJob): Promise<void> {
   encoding = true;
   try {
     await deliver(job.out, job.job.params, job.job.colorShift);
+  } catch (e) {
+    toastError(e);
+  } finally {
+    encoding = false;
+  }
+}
+
+/** Zoom video from the starting view down to this one (complex family only). */
+async function startVideo(p: Params, shift: number): Promise<void> {
+  if (exportJob || videoJob || encoding) return toast('Esportazione già in corso');
+  if (p.family !== COMPLEX) return toast('Il video zoom è disponibile solo per i frattali del piano complesso.');
+  if (!videoSupported()) return toast('Questo browser non supporta la codifica video (WebCodecs).', 'error');
+  const keys = videoKeyframes(p);
+  const seconds = (keys / p.videoSpeed).toLocaleString('it-IT', { maximumFractionDigits: 1 });
+  const job = new ZoomVideoJob(renderer, structuredClone(p), shift, canvas.width, canvas.height, p.videoSpeed);
+  encoding = true;
+  try {
+    await job.init();
+  } catch (e) {
+    return toastError(e);
+  } finally {
+    encoding = false;
+  }
+  if (exportJob || videoJob) return;
+  videoJob = job;
+  toast(`Video di ${seconds} s a ${VIDEO_FPS} fotogrammi/s: ${keys + 1} fotogrammi chiave da calcolare. Esc annulla.`);
+}
+
+async function finishVideo(job: ZoomVideoJob): Promise<void> {
+  videoJob = null;
+  encoding = true;
+  try {
+    const blob = await job.finish();
+    const name = `frattale-zoom-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.webm`;
+    downloadBlob(blob, name);
+    toast(`Scaricato ${name} (${(blob.size / 1e6).toLocaleString('it-IT', { maximumFractionDigits: 1 })} MB, cartella Download)`);
   } catch (e) {
     toastError(e);
   } finally {

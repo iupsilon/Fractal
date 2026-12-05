@@ -9,6 +9,8 @@ uniform vec2 u_resolution;   // full image size in pixels (not the tile)
 uniform vec2 u_offset;       // tile origin inside the full image (export renders tile by tile)
 uniform vec2 u_center;       // complex-plane point at the screen centre
 uniform float u_scale;       // half of the visible height, in complex units
+uniform float u_scaleM;      // the same as mantissa · 2^u_scaleE (float32 underflows below 1e-38)
+uniform float u_scaleE;
 uniform float u_rotation;    // radians
 uniform int u_samples;       // supersampling grid side (1 = no AA)
 uniform bool u_classify;     // output class ids instead of colours (fractal dimension analysis)
@@ -34,6 +36,18 @@ uniform float u_twist;       // Vortex: z turns by u_twist·|z| radians before e
 // Mandelbrot-like sets the centre orbit already starts at the critical point, so there
 // u_critStart[0] = 0 and u_critLen[0] = u_refLen.
 uniform bool u_deep;
+// Non-integer power with the reference orbit on the real axis (deep.ts mirrorable): pixels below
+// the axis would jump across the branch cut, away from the reference, and lose their precision.
+// The map commutes with conjugation there, so they are computed at their mirror image instead.
+uniform bool u_mirror;
+// Extreme zoom (deep.ts isExt): reference in fixed point, deltas iterated as floatexp.
+uniform bool u_ext;
+// View centre − reference point, as floatexp (mantissa x, y, exponent).
+uniform vec3 u_refOffset;
+// Bilinear approximation tables (bla.ts): 3 texels per entry, u_critBla[k] = table of crit orbit k.
+uniform highp sampler2D u_bla;
+uniform bool u_blaOn;
+uniform int u_critBla[8];
 uniform highp sampler2D u_ref;
 uniform int u_refLen;
 uniform int u_critStart[8];
@@ -81,10 +95,15 @@ vec3 palette(float t) {
 
 vec2 cmul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
 vec2 cdiv(vec2 a, vec2 b) { return vec2(a.x * b.x + a.y * b.y, a.y * b.x - a.x * b.y) / dot(b, b); }
+// Principal argument in (−π, π]. A zero imaginary part counts as +0: atan(−0, x < 0) is −π
+// on some GPUs and +π on others, and the float64 reference (deep.ts cpowFrac) uses +π.
+float argP(vec2 z) {
+  return z.y == 0.0 && z.x < 0.0 ? 0.5 * TAU : atan(z.y, z.x);
+}
 vec2 cpow(vec2 z, float p) {
   float r = length(z);
   if (r == 0.0) return vec2(0.0);
-  float a = atan(z.y, z.x) * p;
+  float a = argP(z) * p;
   return pow(r, p) * vec2(cos(a), sin(a));
 }
 
@@ -133,6 +152,8 @@ vec2 escapeStep(vec2 z, vec2 c, int t) {
 // Burning Ship/Buffalo flip). Lighting maps the complex-plane gradient back with its transpose,
 // so the light direction is in screen space whatever the view.
 mat2 g_jac = mat2(1.0);
+// Pixel offset from the view centre in units of the scale (d = g_dn · scale), for floatexp.
+vec2 g_dn = vec2(0.0);
 
 // Derivative of one step w.r.t. the parameter, using z before the step: der' = f'(z) der + s,
 // with s = ∂f/∂c (scaled, 0 for Julia sets). Exact for holomorphic maps; for the abs() variants
@@ -164,6 +185,45 @@ float diffabs(float c, float d) {
   return cd > 0.0 ? 2.0 * c + d : -d;
 }
 
+// --- floatexp: complex value m · 2^e as vec3(m.x, m.y, e), max(|m.x|, |m.y|) in [1, 2) -------
+// Float32 alone stops at 1e-38: extreme zooms keep pixel offsets this way. Zero has e = FE_ZERO_E.
+const float FE_ZERO_E = -1e7;
+
+// 2^k for an integer k: exact, built from the exponent bits; 0 below the float range.
+float p2(float k) {
+  if (k < -126.0) return 0.0;
+  return intBitsToFloat(int(min(k, 127.0) + 127.0) << 23);
+}
+vec3 feNorm(vec2 m, float e) {
+  float a = max(abs(m.x), abs(m.y));
+  if (!(a > 1e-37)) return vec3(0.0, 0.0, FE_ZERO_E);
+  float k = float(((floatBitsToInt(a) >> 23) & 255) - 127);
+  return vec3(m * p2(-k), e + k);
+}
+vec3 feOf(vec2 v) { return feNorm(v, 0.0); }
+vec2 feV(vec3 a) { return a.xy * p2(a.z); }  // to float32: 0 below its range
+vec3 feNeg(vec3 a) { return vec3(-a.xy, a.z); }
+vec3 feAdd(vec3 a, vec3 b) {
+  if (a.z < b.z) { vec3 t = a; a = b; b = t; }
+  return feNorm(a.xy + b.xy * p2(b.z - a.z), a.z);
+}
+vec3 feMul(vec3 a, vec3 b) { return feNorm(cmul(a.xy, b.xy), a.z + b.z); }
+vec3 feMulC(vec3 a, vec2 b) { return feNorm(cmul(a.xy, b), a.z); }
+vec3 feMulS(vec3 a, float s) { return feNorm(a.xy * s, a.z); }
+// |a| < |b|
+bool feLess(vec3 a, vec3 b) {
+  float d = a.z - b.z;
+  if (d < -2.0) return true;
+  if (d > 2.0) return false;
+  return dot(a.xy, a.xy) * p2(2.0 * d) < dot(b.xy, b.xy);
+}
+// diffabs(X, x) for X = Xm · 2^Xe and x = xm · 2^xe, in units of 2^xe (|result| ≤ 3|xm|).
+float feDiffabs(float Xm, float Xe, float xm, float xe) {
+  float k = Xe - xe;
+  if (k > 126.0) return Xm >= 0.0 ? xm : -xm;  // |X| ≫ |x|: no sign change
+  return diffabs(Xm * p2(k), xm);              // X below 2^-126 · |x| counts as 0: |x|
+}
+
 // (W + w)^n − W^n for an integer n ≥ 2, with no cancellation:
 // w · Σ_{k=1..n} C(n,k) W^(n−k) w^(k−1), by Horner in w.
 vec2 powDelta(vec2 W, vec2 w, int n) {
@@ -179,36 +239,57 @@ vec2 powDelta(vec2 W, vec2 w, int n) {
   return cmul(acc, w);
 }
 
-// log(1 + x) and e^x − 1 without cancellation for small x (GLSL has neither).
+// powDelta in floatexp.
+vec3 fePowDelta(vec3 W, vec3 w, int n) {
+  vec3 acc = vec3(1.0, 0.0, 0.0);
+  vec3 wk = W;
+  float binom = float(n);
+  for (int k = 7; k >= 1; k--) {
+    if (k >= n) continue;
+    acc = feAdd(feMul(acc, w), feMulS(wk, binom));
+    wk = feMul(wk, W);
+    binom = binom * float(k) / float(n - k + 1);
+  }
+  return feMul(acc, w);
+}
+
+// log(1 + x) and e^x − 1 without cancellation (GLSL has neither). GPU log, exp, sin and atan
+// have an absolute error near 1e-7, so below |x| = 0.5 (0.2 for atan) series are used instead:
+// beyond that the absolute error is small relative to the result. Truncation stays under 1e-9.
 float log1pF(float x) {
-  return abs(x) < 1e-3 ? x * (1.0 - x * (0.5 - x * (1.0 / 3.0 - 0.25 * x))) : log(1.0 + x);
+  if (abs(x) >= 0.5) return log(1.0 + x);
+  // 2 atanh(s), s = x / (2 + x): |s| ≤ 1/3, converges much faster than the plain series.
+  float s = x / (2.0 + x);
+  float s2 = s * s;
+  return 2.0 * s * (1.0 + s2 * (1.0 / 3.0 + s2 * (0.2 + s2 * (1.0 / 7.0 + s2 * (1.0 / 9.0 + s2 * (1.0 / 11.0 + s2 * (1.0 / 13.0 + s2 / 15.0)))))));
 }
 float expm1F(float x) {
-  return abs(x) < 1e-3 ? x * (1.0 + x * (0.5 + x * (1.0 / 6.0 + x / 24.0))) : exp(x) - 1.0;
+  if (abs(x) >= 0.5) return exp(x) - 1.0;
+  return x * (1.0 + x * (0.5 + x * (1.0 / 6.0 + x * (1.0 / 24.0 + x * (1.0 / 120.0 + x * (1.0 / 720.0 + x * (1.0 / 5040.0 + x * (1.0 / 40320.0 + x / 362880.0))))))));
 }
-// GPU sin and atan have an absolute (not relative) error near 1e-7: for the tiny arguments of
-// deep perturbation they return noise or 0. Series below 1e-2 keep the relative precision.
 float sinSmall(float x) {
+  if (abs(x) >= 0.5) return sin(x);
   float x2 = x * x;
-  return abs(x) < 1e-2 ? x * (1.0 - x2 * (1.0 / 6.0 - x2 / 120.0)) : sin(x);
+  return x * (1.0 - x2 * (1.0 / 6.0 - x2 * (1.0 / 120.0 - x2 * (1.0 / 5040.0 - x2 * (1.0 / 362880.0 - x2 / 39916800.0)))));
 }
 float atanSmall(float y, float x) {
   float r = y / x;
+  if (!(x > 0.0 && abs(r) < 0.2)) return atan(y, x);
   float r2 = r * r;
-  return x > 0.0 && abs(r) < 1e-2 ? r * (1.0 - r2 * (1.0 / 3.0 - 0.2 * r2)) : atan(y, x);
+  return r * (1.0 - r2 * (1.0 / 3.0 - r2 * (0.2 - r2 * (1.0 / 7.0 - r2 * (1.0 / 9.0 - r2 * (1.0 / 11.0 - r2 * (1.0 / 13.0 - r2 / 15.0)))))));
 }
 
 // (W + w)^p − W^p for a non-integer p, principal branch (as cpow), without cancellation:
 // W^p · (e^{p·log(1 + w/W)} − 1), with log1p and expm1 for the small parts. When W and W + w
 // fall on the two sides of the branch cut (negative real axis), the angle is moved by a turn
-// so the result matches cpow(W + w).
+// so the result matches cpow(W + w). The turn is found by comparing with the argument of W + w
+// itself (off by ±2π exactly when crossing): a threshold on arg W + L.y cannot see the tiny
+// angles of deep zoom next to π in float32.
 vec2 powDeltaFrac(vec2 W, vec2 w, float p) {
   if (W == vec2(0.0)) return cpow(w, p);
   vec2 u = cdiv(w, W);
   vec2 L = vec2(0.5 * log1pF(2.0 * u.x + dot(u, u)), atanSmall(u.y, 1.0 + u.x));
-  float a = atan(W.y, W.x) + L.y;
-  if (a > 3.14159265) L.y -= TAU;
-  else if (a <= -3.14159265) L.y += TAU;
+  L.y -= TAU * floor((argP(W) + L.y - argP(W + w)) / TAU + 0.5);
   vec2 e = p * L;
   float em1 = expm1F(e.x);
   float sh = sinSmall(0.5 * e.y);
@@ -250,6 +331,39 @@ vec2 perturbStep(vec2 Z, vec2 dz, vec2 C, vec2 dc, int t) {
     q.y = -q.y;
   }
   return q + dc;
+}
+
+// perturbStep in floatexp (integer powers): Z the reference value, dz and dc offsets.
+vec3 perturbStepFE(vec3 Z, vec3 dz, vec2 C, vec3 dc, int t) {
+  if (t == 8) {  // Lambda: C dz (1 − 2Z − dz) + dc zf (1 − zf)
+    vec3 one = vec3(1.0, 0.0, 0.0);
+    vec3 zf = feAdd(Z, dz);
+    vec3 q = feMulC(feMul(dz, feAdd(feAdd(one, feMulS(Z, -2.0)), feNeg(dz))), C);
+    return feAdd(q, feMul(dc, feMul(zf, feAdd(one, feNeg(zf)))));
+  }
+  int n = t == 6 ? 2 : int(u_power + 0.5);
+  vec3 W = Z;
+  vec3 w = dz;
+  if (t == 1) {                      // Burning Ship: |x| + i|y|
+    W.xy = abs(Z.xy);
+    w = feNorm(vec2(feDiffabs(Z.x, Z.z, dz.x, dz.z), feDiffabs(Z.y, Z.z, dz.y, dz.z)), dz.z);
+  } else if (t == 2) {               // Tricorn: conjugate
+    W.y = -W.y;
+    w.y = -w.y;
+  } else if (t == 6) {               // Perpendicular: (|x| + iy)², conjugated
+    W.x = abs(Z.x);
+    w = feNorm(vec2(feDiffabs(Z.x, Z.z, dz.x, dz.z), dz.y), dz.z);
+  }
+  vec3 q = fePowDelta(W, w, n);
+  if (t == 4 || t == 5) {
+    vec3 P = W;
+    for (int k = 1; k < 8; k++) if (k < n) P = feMul(P, W);
+    float qy = t == 5 ? feDiffabs(P.y, P.z, q.y, q.z) : q.y;
+    q = feNorm(vec2(feDiffabs(P.x, P.z, q.x, q.z), qy), q.z);
+  } else if (t == 6) {
+    q.y = -q.y;
+  }
+  return feAdd(q, dc);
 }
 
 // --- double-float arithmetic (value = hi + lo); complex numbers as vec4(re.hi, re.lo, im.hi, im.lo)
@@ -389,8 +503,54 @@ vec4 escapeStepD(vec4 z, vec4 c, int t) {
   return cAddD(z, c);
 }
 
-vec2 refZ(int m) {
-  return texelFetch(u_ref, ivec2(m % REF_TEX_WIDTH, m / REF_TEX_WIDTH), 0).xy;
+// Reference orbit entry m, stored as floatexp.
+vec3 refF(int m) {
+  return texelFetch(u_ref, ivec2(m % REF_TEX_WIDTH, m / REF_TEX_WIDTH), 0).xyz;
+}
+vec2 refZ(int m) { return feV(refF(m)); }
+
+vec4 blaTexel(int t) { return texelFetch(u_bla, ivec2(t % REF_TEX_WIDTH, t / REF_TEX_WIDTH), 0); }
+
+// Longest valid BLA skip from step m of an orbit of `len` entries whose table starts at entry
+// tbase (bla.ts layout: level l has (len − 1) >> l entries, levels back to back), at most `room`
+// steps. Returns the steps skipped, 0 when none applies; dz and the scaled derivative advance.
+int blaSkip(int tbase, int m, int len, int room, inout vec3 dz, vec3 dc, inout vec2 der, inout vec2 dfdc, inout float derLog, bool track) {
+  int E = len - 1;
+  if (m >= E || (m & 1) != 0) return 0;
+  float lz = dz.z + log2(length(dz.xy));
+  for (int l = 17; l >= 1; l--) {
+    int span = 1 << l;
+    if ((m & (span - 1)) != 0 || m + span > E || span > room) continue;
+    int start = 0;
+    for (int k = 0; k < 17; k++) {
+      if (k >= l) break;
+      start += E >> k;
+    }
+    int at = (tbase + start + (m >> l)) * 3;
+    vec4 h = blaTexel(at);  // log2 r (−1e30: never valid), exponent of A, exponent of B
+    // lz is −∞ for dz = 0: an invalid entry must still fail.
+    if (h.x < -1e29 || !(lz < h.x)) continue;
+    vec4 a = blaTexel(at + 1);
+    vec4 b = blaTexel(at + 2);
+    mat2 A = mat2(a.xy, a.zw);
+    mat2 B = mat2(b.xy, b.zw);
+    dz = feAdd(feNorm(A * dz.xy, dz.z + h.y), feNorm(B * dc.xy, dc.z + h.z));
+    if (track) {
+      // der' = A der + B dfdc, the common factor 2^E moved into derLog.
+      float e = max(max(h.y, h.z), 0.0);
+      der = A * der * p2(h.y - e) + B * dfdc * p2(h.z - e);
+      dfdc *= p2(-e);
+      derLog += e * 0.69314718;
+      float md = max(abs(der.x), abs(der.y));
+      if (md > 1e10) {
+        der /= md;
+        dfdc /= md;
+        derLog += log(md);
+      }
+    }
+    return span;
+  }
+  return 0;
 }
 
 // Lighting and filament edges for an escaped point (z at escape, der = scaled dz/dc).
@@ -427,7 +587,13 @@ vec3 shadeEscape(vec2 p, vec2 d) {
   vec4 pD = vec4(dfAdd(vec2(u_center.x, u_centerLo.x), vec2(d.x, 0.0)), dfAdd(vec2(u_center.y, u_centerLo.y), vec2(d.y, 0.0)));
   // Burning Ship and Buffalo are conventionally drawn with the imaginary axis flipped (upright).
   vec2 jcLo = u_juliaCLo;
-  if (u_type == 1 || u_type == 5) { p.y = -p.y; jc.y = -jc.y; jcLo.y = -jcLo.y; d.y = -d.y; pD.zw = -pD.zw; }
+  // Perturbation offset: from the reference point (view centre − point + pixel offset), as
+  // floatexp for extreme zooms and as a float otherwise.
+  vec3 dF = feAdd(feNorm(g_dn * u_scaleM, u_scaleE), u_refOffset);
+  if (u_type == 1 || u_type == 5) { p.y = -p.y; jc.y = -jc.y; jcLo.y = -jcLo.y; d.y = -d.y; pD.zw = -pD.zw; dF.y = -dF.y; }
+  bool mirror = u_mirror && u_deep && dF.y < 0.0;
+  if (mirror) { p.y = -p.y; d.y = -d.y; pD.zw = -pD.zw; dF.y = -dF.y; }
+  vec2 dR = feV(dF);
   // Lambda's critical point is 1/2, everyone else's is 0.
   vec2 z = u_julia ? p : (u_type == 8 ? vec2(0.5, 0.0) : vec2(0.0));
   vec2 zPrev = vec2(0.0);  // Phoenix
@@ -452,23 +618,29 @@ vec3 shadeEscape(vec2 p, vec2 d) {
   // dz/dc times u_scale (dz/dz0 for Julia), so it stays in float range at any zoom; when it
   // still grows large it is rescaled and the factor kept as a log.
   bool shade3d = (u_light > 0.0 || u_edges > 0.0) && u_type != 9 && u_type != 10;
-  vec2 der = u_julia ? vec2(u_scale, 0.0) : vec2(0.0);
-  vec2 dfdc = u_julia ? vec2(0.0) : vec2(u_scale, 0.0);  // ∂f/∂c, in the same scaled units
+  // The scale enters as mantissa, its exponent goes into derLog (it may be below float range).
+  vec2 der = u_julia ? vec2(u_scaleM, 0.0) : vec2(0.0);
+  vec2 dfdc = u_julia ? vec2(0.0) : vec2(u_scaleM, 0.0);  // ∂f/∂c, in the same scaled units
   vec2 derPrev = vec2(0.0);  // Phoenix
-  float derLog = 0.0;
+  float derLog = u_scaleE * 0.69314718;
 
   // Perturbation: z = Z_m + dz, with dz' = f(Z_m + dz) − f(Z_m) + dc (perturbStep). When z
   // gets closer to the critical point than dz (or the reference runs out) we rebase onto the
   // critical orbit: dz = z − critical point, m = 0 (Zhuoran's method, no glitches). Hybrid
   // rebases onto the critical orbit of the phase of the next step.
-  vec2 dz = u_julia ? d : vec2(0.0);
-  vec2 dc = u_julia ? vec2(0.0) : d;
+  vec2 dz = u_julia ? dR : vec2(0.0);
+  vec2 dc = u_julia ? vec2(0.0) : dR;
+  // Floatexp state of the extreme-zoom path.
+  vec3 feZero = vec3(0.0, 0.0, FE_ZERO_E);
+  vec3 dzF = u_julia ? dF : feZero;
+  vec3 dcF = u_julia ? feZero : dF;
   vec2 C = u_julia ? jc : vec2(u_center.x, u_type == 1 || u_type == 5 ? -u_center.y : u_center.y);
   vec2 crit = u_type == 8 ? vec2(0.5, 0.0) : vec2(0.0);
   int base = 0;          // start of the orbit in use inside the texture
   int len = u_refLen;    // its length
   int m = 0;
-  vec2 Z = refZ(0);      // critical point for Mandelbrot-like sets, the view centre for Julia
+  vec2 Z = refZ(0);      // critical point for Mandelbrot-like sets, the reference point for Julia
+  vec3 ZF = refF(0);
   // The renderer leaves u_deep off when an orbit escapes at once (Julia: centre outside the
   // set, or c beyond the bailout): z and c above hold the plain float32 start values for that.
   bool deep = u_deep;
@@ -478,9 +650,22 @@ vec3 shadeEscape(vec2 p, vec2 d) {
   vec4 phoenixD = vec4(u_phoenixP.x, u_phoenixPLo.x, u_phoenixP.y, u_phoenixPLo.y);
   vec4 zPrevD = vec4(0.0);
 
+  int blaBase = 0;  // table of the orbit in use (BLA)
   for (int i = 0; i < MAX_ITER_CAP; i++) {
     if (i >= u_maxIter) break;
-    if (shade3d) {
+    // BLA: skip as many steps as one table entry allows (it updates the derivative too).
+    int skip = 0;
+    if (deep && u_blaOn) {
+      vec3 dzT = u_ext ? dzF : feOf(dz);
+      skip = blaSkip(blaBase, m, len, u_maxIter - i, dzT, dcF, der, dfdc, derLog, shade3d);
+      if (skip > 0) {
+        if (u_ext) dzF = dzT;
+        else dz = feV(dzT);
+        m += skip - 1;  // the step below adds the last one
+        i += skip - 1;
+      }
+    }
+    if (shade3d && skip == 0) {
       vec2 derNext = derStep(z, c, der, derPrev, dfdc, stepType(i));
       derPrev = der;
       der = derNext;
@@ -493,8 +678,24 @@ vec3 shadeEscape(vec2 p, vec2 d) {
         derLog += log(md);
       }
     }
-    if (deep) {
-      dz = perturbStep(Z, dz, C, dc, stepType(i));
+    if (deep && u_ext) {
+      if (skip == 0) dzF = perturbStepFE(ZF, dzF, C, dcF, stepType(i));
+      m++;
+      ZF = refF(base + m);
+      vec3 zF = feAdd(ZF, dzF);
+      z = feV(zF);
+      vec3 eF = feAdd(zF, feOf(-crit));
+      if (feLess(eF, dzF) || m >= len - 1) {
+        int k = u_type == 12 ? (i + 1) % u_hybridLen : 0;
+        dzF = eF;
+        base = u_critStart[k];
+        len = u_critLen[k];
+        blaBase = u_critBla[k];
+        m = 0;
+        ZF = feOf(crit);
+      }
+    } else if (deep) {
+      if (skip == 0) dz = perturbStep(Z, dz, C, dc, stepType(i));
       m++;
       Z = refZ(base + m);
       z = Z + dz;
@@ -504,6 +705,7 @@ vec3 shadeEscape(vec2 p, vec2 d) {
         dz = e;
         base = u_critStart[k];
         len = u_critLen[k];
+        blaBase = u_critBla[k];
         m = 0;
         Z = crit;
       }
@@ -521,13 +723,15 @@ vec3 shadeEscape(vec2 p, vec2 d) {
       z = escapeStep(z, c, stepType(i));
     }
     n = i + 1;
+    // Colours see the true orbit: the mirrored one conjugated back.
+    vec2 zt = mirror ? vec2(z.x, -z.y) : z;
     if (u_colorMode == 1) {
-      trap = min(trap, length(z - u_trapPoint));
+      trap = min(trap, length(zt - u_trapPoint));
     } else if (u_colorMode == 2) {
-      trap = min(trap, min(abs(z.x - u_trapPoint.x), abs(z.y - u_trapPoint.y)));
+      trap = min(trap, min(abs(zt.x - u_trapPoint.x), abs(zt.y - u_trapPoint.y)));
     } else if (u_colorMode == 3) {
       stripePrev = stripe;
-      stripe += 0.5 + 0.5 * sin(u_stripeDensity * atan(z.y, z.x));
+      stripe += 0.5 + 0.5 * sin(u_stripeDensity * atan(zt.y, zt.x));
     }
     if (dot(z, z) > bail2) { escaped = true; break; }
     // Magnet: z = 1 is an attracting fixed point (it catches most of the plane, far points
@@ -575,6 +779,7 @@ vec3 shadeEscape(vec2 p, vec2 d) {
   } else {
     col = palette(u_colorFreq * log(nu + 1.0) + u_colorOffset);
   }
+  if (mirror) { z.y = -z.y; der.y = -der.y; }  // true z and dz/dc are the conjugates
   if (shade3d && max(abs(der.x), abs(der.y)) > 0.0) col = shade(col, z, der, derLog);
   return col;
 }
@@ -647,7 +852,7 @@ void main() {
     for (int sx = 0; sx < 4; sx++) {
       if (sx >= u_samples) break;
       vec2 jitter = (vec2(sx, sy) + 0.5) / float(u_samples) - 0.5;
-      vec2 uv = (gl_FragCoord.xy + u_offset + jitter - 0.5 * u_resolution) / u_resolution.y * 2.0 * u_scale;
+      vec2 uv = (gl_FragCoord.xy + u_offset + jitter - 0.5 * u_resolution) / u_resolution.y * 2.0;
       mat2 jac = mat2(cs, sn, -sn, cs);  // view rotation (column-major)
       vec2 d = jac * uv;
       if (u_kaleido > 1) {
@@ -662,6 +867,8 @@ void main() {
         d = fold * d;
         jac = fold * jac;
       }
+      g_dn = d;
+      d *= u_scale;
       // Burning Ship and Buffalo flip y inside shadeEscape.
       g_jac = (u_type == 1 || u_type == 5) ? mat2(1.0, 0.0, 0.0, -1.0) * jac : jac;
       vec2 p = u_center + d;

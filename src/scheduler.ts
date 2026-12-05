@@ -1,4 +1,4 @@
-import { effectiveIter, isDeep, isDoubleFloat } from './deep';
+import { effectiveIter, isDeep, isDoubleFloat, isExt, isFractionalPower } from './deep';
 import { FRACTAL_TYPES, isMagnet, isRootFinding, shades3d, type Params } from './params';
 
 export interface Tile {
@@ -11,7 +11,7 @@ export interface Tile {
 
 /** Newton iterations (complex pow/div with transcendentals) cost several escape-time ones. */
 const iterWeight = (p: Params) =>
-  (isRootFinding(p.type) ? 3 : isMagnet(p.type) ? 2 : isDeep(p) ? 2 : 1) *
+  (isRootFinding(p.type) ? 3 : isMagnet(p.type) ? 2 : isDeep(p) ? (isFractionalPower(p) ? 6 : isExt(p) ? 4 : 2) : 1) *
   // Double-float: each operation becomes ~10–20 float ones (Gorgo adds a series for sin/cos).
   (isDoubleFloat(p) ? (p.type === FRACTAL_TYPES.Gorgo ? 30 : 10) : 1) *
   // 3D look tracks the orbit derivative: about 40% more work per iteration.
