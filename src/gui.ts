@@ -16,6 +16,8 @@ export interface GuiActions {
   exportPng(): void;
   /** Zoom video from the starting view to the current one (WebM). */
   exportVideo(): void;
+  /** Every parameter back to its default (undoable). */
+  resetAll(): void;
   /** Short message to the user. */
   notify(message: string): void;
 }
@@ -31,6 +33,8 @@ export interface ParamsGui {
 }
 
 const CUSTOM = 'Personalizzata';
+/** Palette of createDefaultParams. */
+const DEFAULT_PALETTE = 'Arcobaleno';
 const NO_PLACE = '— scegli —';
 
 function tip<T extends Controller>(c: T, text: string): T {
@@ -290,7 +294,7 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
   const trapY = tip(fColor.add(p, 'trapY', -2, 2, 0.001).name('Trap y'), 'Posizione della trappola (asse immaginario).');
   const stripeCtl = tip(fColor.add(p, 'stripeDensity', 1, 20, 0.1).name('Densità strisce'), 'Numero di strisce per giro.');
 
-  const preset = { palette: 'Arcobaleno' };
+  const preset = { palette: DEFAULT_PALETTE };
   const paletteCtl = fColor
     .add(preset, 'palette', [CUSTOM, ...Object.keys(PALETTES)])
     .name('Palette')
@@ -393,6 +397,21 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     fExport.add({ video: () => actions.exportVideo() }, 'video').name('Video zoom (WebM)'),
     'Video che parte dalla vista iniziale e zooma fino alla vista attuale. Esc annulla.',
   );
+
+  // --- Defaults -----------------------------------------------------------
+  tip(
+    gui.add(
+      {
+        defaults: () => {
+          actions.resetAll();
+          preset.palette = DEFAULT_PALETTE;
+          paletteCtl.updateDisplay();
+        },
+      },
+      'defaults',
+    ),
+    'Riporta tutte le impostazioni ai valori iniziali. Ctrl+Z annulla.',
+  ).name('Ripristina predefiniti');
 
   function markCustomPalette(): void {
     preset.palette = CUSTOM;

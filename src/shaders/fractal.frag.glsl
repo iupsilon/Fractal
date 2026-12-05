@@ -598,6 +598,14 @@ vec3 shadeEscape(vec2 p, vec2 d) {
   vec2 z = u_julia ? p : (u_type == 8 ? vec2(0.5, 0.0) : vec2(0.0));
   vec2 zPrev = vec2(0.0);  // Phoenix
   vec2 c = u_julia ? jc : p;
+  // Main cardioid and period-2 bulb of the classic Mandelbrot set are inside, known without
+  // iterating (only where the colour does not depend on the orbit: smooth and stripes).
+  if (u_type == 0 && !u_julia && !u_deep && !u_df && u_power == 2.0 && (u_colorMode == 0 || u_colorMode == 3)) {
+    float xq = c.x - 0.25;
+    float q = xq * xq + c.y * c.y;
+    vec2 b = c + vec2(1.0, 0.0);
+    if (q * (q + xq) <= 0.25 * c.y * c.y || dot(b, b) <= 0.0625) return u_classify ? vec3(0.0) : u_interior;
+  }
   // Some maps keep bounded orbits beyond a small bailout: raise it so points are not misclassified.
   float bail = u_bailout;
   // Lambda: the filled Julia set reaches about 1 + 1/|λ| (repelling fixed point 1 − 1/λ).
@@ -651,6 +659,13 @@ vec3 shadeEscape(vec2 p, vec2 d) {
   vec4 zPrevD = vec4(0.0);
 
   int blaBase = 0;  // table of the orbit in use (BLA)
+  // Periodicity check (Brent): state saved at step 0, then 4, 8, 16…
+  // Plain path: (z, z₋₁) in cycA (z₋₁ stays 0 except for Phoenix); double-float: zD, zPrevD.
+  vec4 cycA = u_df ? zD : vec4(z, zPrev);
+  vec4 cycB = u_df ? zPrevD : vec4(0.0);
+  int cycAt = 0;
+  int cycNext = 4;
+  int cycStep = u_type == 12 ? u_hybridLen : 1;
   for (int i = 0; i < MAX_ITER_CAP; i++) {
     if (i >= u_maxIter) break;
     // BLA: skip as many steps as one table entry allows (it updates the derivative too).
@@ -741,6 +756,21 @@ vec3 shadeEscape(vec2 p, vec2 d) {
       prevDist = convDist;
       convDist = dot(e, e);
       if (convDist < MAGNET_TOL2) { converged = true; break; }
+    }
+    // Periodicity (Brent): the float orbit is back on exactly a state it had, so it repeats
+    // forever and never escapes; a trap has already seen the whole cycle. Interior points
+    // stop here instead of running every iteration. Not with perturbation (its state is not
+    // z alone); Phoenix also compares z₋₁, Hybrid only whole sequences of steps.
+    if (!deep && (n & 3) == 0) {
+      vec4 stA = u_df ? zD : vec4(z, zPrev);
+      vec4 stB = u_df ? zPrevD : vec4(0.0);
+      if (stA == cycA && stB == cycB && (n - cycAt) % cycStep == 0) break;
+      if (n == cycNext) {
+        cycA = stA;
+        cycB = stB;
+        cycAt = n;
+        cycNext *= 2;
+      }
     }
   }
 

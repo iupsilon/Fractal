@@ -351,8 +351,24 @@ const ui = buildGui(params, {
   },
   exportPng: () => startExport(liveParams(), currentShift(), canvas.width, canvas.height),
   exportVideo: () => void startVideo(liveParams(), currentShift()),
+  resetAll,
   notify: (message) => toast(message),
 });
+
+/** All parameters back to their defaults, as one undoable change. */
+function resetAll(): void {
+  commit();
+  restoreParams(params, createDefaultParams());
+  // The cycling offset is not a parameter: a fresh start has none.
+  colorShift = 0;
+  lastAnimation = animationKeys();
+  ui.refresh();
+  showFamily();
+  resize();
+  invalidate();
+  commit();
+  toast('Impostazioni predefinite ripristinate · Ctrl+Z annulla');
+}
 
 function resetView(): void {
   Object.assign(params, defaultView(params), { rotation: 0 });
