@@ -1,5 +1,5 @@
-import { DEEP_MIN_SCALE, deepCapable, moveCenter } from './deep';
-import { MAX_SCALE, MIN_SCALE, type Params } from './params';
+import { DEEP_MIN_SCALE, DF_MIN_SCALE, deepCapable, doubleFloatCapable, moveCenter } from './deep';
+import { COMPLEX, MAX_SCALE, MIN_SCALE, type Params } from './params';
 
 export interface InteractionHooks {
   /** A new pan/zoom gesture starts: the place to snapshot the view for undo. */
@@ -21,7 +21,7 @@ export function screenOffset(p: Params, canvas: HTMLCanvasElement, clientX: numb
 
 /** The shader's kaleidoscope: folds an offset from the centre into the first mirrored wedge. */
 export function kaleidoFold(p: Params, x: number, y: number): [number, number] {
-  if (p.kaleido <= 1) return [x, y];
+  if (p.kaleido <= 1 || p.family !== COMPLEX) return [x, y];
   const wedge = (2 * Math.PI) / p.kaleido;
   let a = Math.atan2(y, x);
   a -= wedge * Math.floor(a / wedge);
@@ -36,8 +36,8 @@ export function screenToComplex(p: Params, canvas: HTMLCanvasElement, clientX: n
   return [p.centerX + p.centerXLo + x, p.centerY + p.centerYLo + y];
 }
 
-/** Zoom floor for these params: perturbation goes much deeper than plain float32. */
-export const minScale = (p: Params) => (deepCapable(p) ? DEEP_MIN_SCALE : MIN_SCALE);
+/** Zoom floor for these params: perturbation and double-float go deeper than plain float32. */
+export const minScale = (p: Params) => (deepCapable(p) ? DEEP_MIN_SCALE : doubleFloatCapable(p) ? DF_MIN_SCALE : MIN_SCALE);
 
 export function attachInteraction(canvas: HTMLCanvasElement, p: Params, hooks: InteractionHooks): void {
   // A burst of wheel events counts as one gesture.
@@ -45,7 +45,7 @@ export function attachInteraction(canvas: HTMLCanvasElement, p: Params, hooks: I
   const zoomAt = (clientX: number, clientY: number, factor: number) => {
     // With the kaleidoscope the image is mirrored around the centre: zooming towards the cursor
     // would re-centre the fold somewhere else, so zoom about the centre instead.
-    const [ox, oy] = p.kaleido > 1 ? [0, 0] : screenOffset(p, canvas, clientX, clientY);
+    const [ox, oy] = p.kaleido > 1 && p.family === COMPLEX ? [0, 0] : screenOffset(p, canvas, clientX, clientY);
     const next = Math.min(MAX_SCALE, Math.max(minScale(p), p.scale * factor));
     const f = next / p.scale;
     // At the zoom limit (or a pinch with no change) do nothing: re-rendering would restart from 0%.

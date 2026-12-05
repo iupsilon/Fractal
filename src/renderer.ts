@@ -1,7 +1,7 @@
 import vertSrc from './shaders/fullscreen.vert.glsl?raw';
 import fragSrc from './shaders/fractal.frag.glsl?raw';
-import { REF_TEX_WIDTH, centerDelta, effectiveIter, isDeep, referenceOrbit } from './deep';
-import type { Params } from './params';
+import { REF_TEX_WIDTH, centerDelta, effectiveIter, isDeep, isDoubleFloat, referenceOrbit, type ReferenceOrbits } from './deep';
+import { HYBRID_MAX, hybridSequence, type Params } from './params';
 
 export interface DrawOptions {
   /** Added to the palette offset (colour cycling). */
@@ -61,17 +61,20 @@ export class Renderer {
    * Reference orbits by key, most recent last. View, export and analysis jobs can run at once
    * with different params: one entry each avoids recomputing an orbit every frame.
    */
-  private readonly refs = new Map<string, { tex: WebGLTexture; len: number; critStart: number; critLen: number }>();
+  private readonly refs = new Map<string, { tex: WebGLTexture; orbits: Omit<ReferenceOrbits, 'data'> | null }>();
 
-  /** Binds the reference orbits for `p` on unit 0; null when not deep. */
-  private bindReference(p: Params): { len: number; critStart: number; critLen: number } | null {
+  /**
+   * Binds the reference orbits for `p` on unit 0; null when not deep, or when an orbit escapes
+   * at once (Julia centre outside the set, c beyond the bailout): nothing to perturb around.
+   */
+  private bindReference(p: Params): Omit<ReferenceOrbits, 'data'> | null {
     const gl = this.gl;
     gl.activeTexture(gl.TEXTURE0);
     if (!isDeep(p)) {
       gl.bindTexture(gl.TEXTURE_2D, this.emptyRef);
       return null;
     }
-    const key = [p.centerX, p.centerXLo, p.centerY, p.centerYLo, p.julia, p.juliaCx, p.juliaCy, effectiveIter(p), p.bailout].join();
+    const key = [p.type, p.power, p.hybrid, p.centerX, p.centerXLo, p.centerY, p.centerYLo, p.julia, p.juliaCx, p.juliaCy, effectiveIter(p), p.bailout].join();
     let ref = this.refs.get(key);
     if (ref) {
       this.refs.delete(key);
@@ -85,7 +88,8 @@ export class Renderer {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, REF_TEX_WIDTH, rows, 0, gl.RG, gl.FLOAT, data);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      ref = { tex, len: orbits.len, critStart: orbits.critStart, critLen: orbits.critLen };
+      const usable = orbits.len >= 2 && orbits.crit.every((o) => o.len >= 2);
+      ref = { tex, orbits: usable ? { len: orbits.len, crit: orbits.crit } : null };
       if (this.refs.size >= 3) {
         const [oldKey, old] = this.refs.entries().next().value!;
         gl.deleteTexture(old.tex);
@@ -94,7 +98,7 @@ export class Renderer {
     }
     this.refs.set(key, ref);
     gl.bindTexture(gl.TEXTURE_2D, ref.tex);
-    return ref;
+    return ref.orbits;
   }
 
   /** Largest render target side this GPU accepts. */
@@ -211,7 +215,12 @@ export class Renderer {
     const gl = this.gl;
     gl.uniform2f(this.u('u_resolution'), res[0], res[1]);
     gl.uniform2f(this.u('u_offset'), offset[0], offset[1]);
-    gl.uniform2f(this.u('u_center'), p.centerX + p.centerXLo, p.centerY + p.centerYLo);
+    // Centre as float32 hi + lo (double-float path); the plain path only reads hi.
+    const cx = Math.fround(p.centerX + p.centerXLo);
+    const cy = Math.fround(p.centerY + p.centerYLo);
+    gl.uniform2f(this.u('u_center'), cx, cy);
+    gl.uniform2f(this.u('u_centerLo'), p.centerX - cx + p.centerXLo, p.centerY - cy + p.centerYLo);
+    gl.uniform1ui(this.u('u_zero'), 0);
     gl.uniform1f(this.u('u_scale'), p.scale);
     gl.uniform1f(this.u('u_rotation'), (p.rotation * Math.PI) / 180);
     gl.uniform1i(this.u('u_samples'), o.samples);
@@ -224,13 +233,28 @@ export class Renderer {
     gl.uniform1i(this.u('u_maxIter'), effectiveIter(p));
     const ref = this.bindReference(p);
     gl.uniform1i(this.u('u_deep'), ref ? 1 : 0);
+    // Double-float for the types perturbation cannot do, and as a fallback when it has no
+    // usable reference orbit (an orbit escaping at once).
+    gl.uniform1i(this.u('u_df'), isDoubleFloat(p) || (isDeep(p) && !ref) ? 1 : 0);
     gl.uniform1i(this.u('u_ref'), 0);
     gl.uniform1i(this.u('u_refLen'), ref?.len ?? 0);
-    gl.uniform1i(this.u('u_critStart'), ref?.critStart ?? 0);
-    gl.uniform1i(this.u('u_critLen'), ref?.critLen ?? 0);
+    const starts = new Int32Array(HYBRID_MAX);
+    const lens = new Int32Array(HYBRID_MAX);
+    ref?.crit.forEach((o, k) => {
+      starts[k] = o.start;
+      lens[k] = o.len;
+    });
+    gl.uniform1iv(this.u('u_critStart'), starts);
+    gl.uniform1iv(this.u('u_critLen'), lens);
     gl.uniform1f(this.u('u_bailout'), p.bailout);
     gl.uniform1f(this.u('u_relax'), p.relax);
     gl.uniform2f(this.u('u_phoenixP'), p.phoenixPx, p.phoenixPy);
+    const seq = hybridSequence(p.hybrid);
+    const padded = new Int32Array(HYBRID_MAX);
+    padded.set(seq);
+    gl.uniform1iv(this.u('u_hybrid'), padded);
+    gl.uniform1i(this.u('u_hybridLen'), seq.length);
+    gl.uniform1f(this.u('u_twist'), p.twist);
 
     gl.uniform1i(this.u('u_colorMode'), p.colorMode);
     gl.uniform2f(this.u('u_trapPoint'), p.trapX, p.trapY);

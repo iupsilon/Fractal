@@ -1,6 +1,7 @@
 import GUI, { type Controller } from 'lil-gui';
 import { CURVE_DEFS, clampDepth, segmentCount } from './curves';
-import { COLOR_MODES, CURVES, FAMILIES, FRACTAL_TYPES, MAX_SCALE, MIN_SCALE_DEEP, PHOENIX, PLACES, hasPower, isRootFinding, type Params } from './params';
+import { FLAME_RANDOM, IFS_NAMES } from './ifs';
+import { COLOR_MODES, HYBRID_LETTERS, hybridSequence, COMPLEX, CURVES, FAMILIES, NATURE, FRACTAL_TYPES, MAX_SCALE, MIN_SCALE_DEEP, PHOENIX, PLACES, hasPower, isRootFinding, type Params } from './params';
 import { PALETTES, applyPalette, randomPalette } from './palettes';
 
 export interface GuiActions {
@@ -33,8 +34,9 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
   const gui = new GUI({ title: 'Frattali' });
   const nav = { place: NO_PLACE };
   gui.onChange((e) => {
-    // Buttons and menus with their own action; export size does not affect the view.
-    if (typeof e.value === 'function' || e.property === 'exportScale' || e.object === nav) return;
+    // Buttons and menus with their own action; export size does not affect the view. The flame
+    // seed builds a new flame at every value: it applies on release (onFinishChange below).
+    if (typeof e.value === 'function' || e.property === 'exportScale' || e.object === nav || e.property === 'flameSeed') return;
     // Typing a centre by hand replaces the whole double-double value.
     if (e.property === 'centerX') p.centerXLo = 0;
     if (e.property === 'centerY') p.centerYLo = 0;
@@ -44,7 +46,8 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
 
   tip(
     gui.add(p, 'family', FAMILIES).name('Famiglia'),
-    'Piano complesso: frattali calcolati punto per punto sulla GPU. Curve: figure costruite ripetendo regole di riscrittura (L-system).',
+    'Piano complesso: frattali calcolati punto per punto sulla GPU. Curve: figure costruite ripetendo regole di riscrittura (L-system), comprese piante e alberi. ' +
+      'Natura: felci, alberi e foglie da sistemi di funzioni iterate (IFS), disegnati col gioco del caos.',
   ).onChange(() => {
     actions.resetView();
     refresh();
@@ -54,7 +57,7 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
   const fCurve = gui.addFolder('Curva');
   tip(
     fCurve.add(p, 'curve', Object.keys(CURVE_DEFS)).name('Curva'),
-    'Curve che riempiono lo spazio (Hilbert, Peano, Moore, Gosper, drago…) e curve di Koch.',
+    'Curve che riempiono lo spazio (Hilbert, Peano, Moore, Gosper, drago…), curve di Koch e piante ramificate (pianta, albero, cespuglio, erba, alga).',
   ).onChange(() => {
     p.curveDepth = CURVE_DEFS[p.curve].defaultDepth;
     actions.resetView();
@@ -71,6 +74,41 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     'Tempo dell’animazione con cui la curva si costruisce. 0 = disegno immediato.',
   );
 
+  // --- Nature (IFS) -------------------------------------------------------
+  const fNature = gui.addFolder('Natura');
+  tip(
+    fNature.add(p, 'ifs', IFS_NAMES).name('Forma'),
+    'Ogni forma è un insieme di trasformazioni affini: un punto saltella scegliendone una a caso e disegna l’attrattore. ' +
+      'Le fiamme aggiungono trasformazioni non lineari (sferica, vortice, cuore…) e sono generate da un seme.',
+  ).onChange(() => {
+    actions.resetView();
+    refresh();
+  });
+  const seedCtl = tip(
+    fNature.add(p, 'flameSeed', 0, 999_999, 1).name('Seme fiamma'),
+    'Numero da cui nasce la fiamma: ogni seme dà una fiamma diversa, sempre uguale per lo stesso numero.',
+  ).onFinishChange(() => {
+    actions.resetView();
+    actions.changed();
+  });
+  const flameActions = {
+    newFlame: () => {
+      p.flameSeed = Math.floor(Math.random() * 1_000_000);
+      actions.resetView();
+      actions.changed();
+      seedCtl.updateDisplay();
+    },
+  };
+  const newFlameCtl = tip(fNature.add(flameActions, 'newFlame').name('Nuova fiamma'), 'Sceglie un seme a caso.');
+  tip(
+    fNature.add(p, 'ifsQuality', 1, 300, 1).name('Densità punti'),
+    'Punti calcolati per pixel. Più alta = immagine più piena e morbida, ma più lenta.',
+  );
+  tip(
+    fNature.add(p, 'ifsGamma', 0.1, 2, 0.01).name('Contrasto'),
+    'Curva della luminosità: bassa = anche le zone rade si vedono, alta = risaltano solo le più dense.',
+  );
+
   // --- Fractal -----------------------------------------------------------
   const typeState = { prev: p.type };
   const fFractal = gui.addFolder('Frattale');
@@ -79,7 +117,8 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     'Famiglia di frattale. Newton colora i bacini delle radici di z^d − 1. Celtic, Buffalo e Perpendicolare ' +
       'sono varianti del Mandelbrot con valori assoluti. Phoenix aggiunge una frazione del passo precedente. ' +
       'Lambda itera la mappa logistica λ·z(1 − z). Magnet viene dai modelli del magnetismo: ' +
-      'i punti che convergono a 1 sono colorati per velocità, neri quelli che non convergono né fuggono. Halley è come Newton ma converge più in fretta: bacini diversi.',
+      'i punti che convergono a 1 sono colorati per velocità, neri quelli che non convergono né fuggono. Halley è come Newton ma converge più in fretta: bacini diversi. ' +
+      'Ibrido alternato cambia formula a ogni passo seguendo una sequenza di lettere. Gorgo ruota z di un angolo proporzionale a |z| prima di ogni passo.',
   ).onChange(() => {
     if (isRootFinding(p.type)) p.power = Math.max(3, Math.round(p.power));
     // Phoenix switched Julia on by itself: switch it back off when leaving it, or the
@@ -104,6 +143,24 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     actions.resetView();
     refresh();
   });
+  const breatheCtl = tip(
+    fFractal.add(p, 'breathe').name('Julia che respira'),
+    'Anima l’insieme di Julia: la costante c gira lentamente attorno al valore scelto. Esc ferma l’animazione.',
+  ).onChange(() => refresh());
+  const breatheRCtl = tip(fFractal.add(p, 'breatheRadius', 0.001, 0.5, 0.001).name('Ampiezza respiro'), 'Raggio del giro di c.');
+  const breatheSCtl = tip(fFractal.add(p, 'breatheSpeed', 0.005, 0.5, 0.005).name('Velocità respiro'), 'Giri di c al secondo.');
+  const hybridCtl = tip(
+    fFractal.add(p, 'hybrid').name('Sequenza'),
+    `Una lettera per passo, ripetuta (massimo 8): ${Object.keys(HYBRID_LETTERS).join(', ')} = Mandelbrot, Burning Ship, Tricorn, Celtic, Buffalo, Perpendicolare. Esempio: MMB. Il passo P usa sempre l’esponente 2.`,
+  ).onFinishChange(() => {
+    // Show what is actually used: valid letters only, at most 8 (empty = M).
+    p.hybrid = hybridSequence(p.hybrid)
+      .map((t) => Object.keys(HYBRID_LETTERS).find((k) => HYBRID_LETTERS[k] === t))
+      .join('');
+    hybridCtl.updateDisplay();
+    actions.changed();
+  });
+  const twistCtl = tip(fFractal.add(p, 'twist', -3, 3, 0.01).name('Torsione'), 'Gorgo: quanto ruota z per unità di |z|. 0 = Mandelbrot.');
   const cxCtl = tip(fFractal.add(p, 'juliaCx', -2, 2, 0.0001).name('c reale'), 'Parte reale della costante c.');
   const cyCtl = tip(fFractal.add(p, 'juliaCy', -2, 2, 0.0001).name('c immaginario'), 'Parte immaginaria della costante c.');
   const phxCtl = tip(fFractal.add(p, 'phoenixPx', -2, 2, 0.0001).name('p reale'), 'Phoenix: peso del passo precedente (parte reale).');
@@ -251,8 +308,14 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
 
   function refresh(): void {
     const curves = p.family === CURVES;
+    // Curves and IFS are drawn on the CPU: none of the complex-plane controls apply.
+    const planar = p.family !== COMPLEX;
     fCurve.show(curves);
-    fFractal.show(!curves);
+    fNature.show(p.family === NATURE);
+    seedCtl.show(p.ifs === FLAME_RANDOM);
+    newFlameCtl.show(p.ifs === FLAME_RANDOM);
+    fFractal.show(!planar);
+    f3d.show(!planar);
     if (curves) {
       const def = CURVE_DEFS[p.curve];
       const max = clampDepth(def, def.maxDepth);
@@ -267,21 +330,26 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     cxCtl.show(p.julia).name(p.type === FRACTAL_TYPES['Lambda (logistica)'] ? 'λ reale' : 'c reale');
     cyCtl.show(p.julia).name(p.type === FRACTAL_TYPES['Lambda (logistica)'] ? 'λ immaginario' : 'c immaginario');
     phxCtl.show(p.type === PHOENIX);
+    breatheCtl.show(p.julia);
+    breatheRCtl.show(p.julia && p.breathe);
+    breatheSCtl.show(p.julia && p.breathe);
+    hybridCtl.show(p.type === FRACTAL_TYPES['Ibrido alternato']);
+    twistCtl.show(p.type === FRACTAL_TYPES.Gorgo);
     phyCtl.show(p.type === PHOENIX);
     powerCtl.show(hasPower(p.type));
     powerCtl.name(newton ? 'Grado polinomio' : 'Esponente').step(newton ? 1 : 0.01);
     bailCtl.show(!newton);
     relaxCtl.show(newton);
-    modeCtl.show(!newton && !curves);
-    trapX.show(!newton && !curves && trap);
-    trapY.show(!newton && !curves && trap);
-    stripeCtl.show(!newton && !curves && p.colorMode === COLOR_MODES['Stripe average']);
-    interiorCtl.name(curves ? 'Sfondo' : 'Interno');
+    modeCtl.show(!newton && !planar);
+    trapX.show(!newton && !planar && trap);
+    trapY.show(!newton && !planar && trap);
+    stripeCtl.show(!newton && !planar && p.colorMode === COLOR_MODES['Stripe average']);
+    interiorCtl.name(planar ? 'Sfondo' : 'Interno');
     // The 3D look needs the orbit derivative: escape-time types except Magnet.
-    const shadable = !curves && !newton && p.type !== FRACTAL_TYPES['Magnet I'] && p.type !== FRACTAL_TYPES['Magnet II'];
+    const shadable = !planar && !newton && p.type !== FRACTAL_TYPES['Magnet I'] && p.type !== FRACTAL_TYPES['Magnet II'];
     for (const c of lightCtls) c.show(shadable);
     edgesCtl.show(shadable);
-    samplesCtl.show(!curves);
+    samplesCtl.show(!planar);
     gui.controllersRecursive().forEach((c) => c.updateDisplay());
   }
 

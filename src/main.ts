@@ -1,17 +1,19 @@
 import './style.css';
 import { CurveJob, clearCurveCanvas, drawCurveSegments } from './curveRenderer';
-import { CURVE_DEFS, DEFAULT_CURVE, buildCurve, clampDepth } from './curves';
+import { CURVE_DEFS, buildCurve, clampDepth } from './curves';
+import { FLAME_RANDOM, IfsJob, boxCountPoints, ifsDef, ifsShape, samplePoints } from './ifs';
 import { analyse, boundaryMask, boxCountMask, boxCountPolyline, type DimensionResult } from './dimension';
 import { DimensionPanel } from './dimensionPanel';
 import { ExportJob, MAX_EXPORT_PIXELS, MAX_EXPORT_SIDE } from './export';
 import { GalleryStore, GalleryView, fileName, type SavedImage } from './gallery';
 import { buildGui } from './gui';
 import { canvasToBlob, downloadBlob, makeThumbnail, pixelsToCanvas } from './images';
-import { effectiveIter, isDeep } from './deep';
+import { DF_MIN_SCALE, effectiveIter, isDeep, isDoubleFloat } from './deep';
 import { attachInteraction, minScale } from './interaction';
 import {
   COMPLEX,
   CURVES,
+  NATURE,
   FRACTAL_TYPES,
   MIN_SCALE,
   NEWTON,
@@ -91,7 +93,6 @@ try {
 } catch {
   /* storage unavailable or corrupt: start from defaults */
 }
-if (!(params.curve in CURVE_DEFS)) params.curve = DEFAULT_CURVE;
 
 function persist(): void {
   try {
@@ -129,6 +130,7 @@ function undo(): void {
   const prev = history.pop();
   if (!prev) return toast('Niente da annullare');
   restoreParams(params, prev);
+  lastAnimation = animationKeys(); // restoring is not switching an animation on
   committed = structuredClone(prev);
   persist();
   ui.refresh();
@@ -139,8 +141,9 @@ function undo(): void {
 
 // --- Render state -------------------------------------------------------
 // Complex family: RenderJob tiles into `view`, paced by GpuPacer. Curves: CurveJob draws
-// on the 2D canvas. Any change replaces the job; Esc pauses it (and colour cycling).
-type ViewJob = RenderJob | CurveJob;
+// on the 2D canvas; IFS: IfsJob plays the chaos game into a histogram shown on the same
+// canvas. Any change replaces the job; Esc pauses it (and colour cycling).
+type ViewJob = RenderJob | CurveJob | IfsJob;
 let viewJob: ViewJob | null = null;
 /** Last job that ran to completion: what a save during colour cycling refers to. */
 let lastDone: ViewJob | null = null;
@@ -167,7 +170,7 @@ function invalidate(record = true): void {
   if (analysis) {
     cancelAnalysis();
     dimension.message('La vista è cambiata: premi “Calcola” per una nuova stima.');
-  } else if (params.family !== CURVES) dimension.stale();
+  } else if (params.family === COMPLEX) dimension.stale();
 }
 
 /** True when `a` and `b` differ only in centre and scale (pan/zoom). */
@@ -185,6 +188,8 @@ function startViewJob(paused = false): void {
     scheduleCommit();
   }
   const snapshot = structuredClone(params);
+  applyBreath(snapshot);
+  jobPhase = breathPhase;
   restartPending = false;
 
   if (params.family === CURVES) {
@@ -196,6 +201,13 @@ function startViewJob(paused = false): void {
     lastCurveKey = key;
     viewJob = new CurveJob(path, snapshot, colorShift, animate, curveCanvasCleared);
     curveCanvasCleared = false;
+  } else if (params.family === NATURE) {
+    const w = curveCanvas.width;
+    const h = curveCanvas.height;
+    // Only colours changed (palette, cycling): repaint the finished histogram instead of replaying it.
+    const reuse = prev instanceof IfsJob && prev.canRecolor(params, w, h) ? prev : undefined;
+    viewJob = new IfsJob(ifsShape(params.ifs, params.flameSeed), snapshot, colorShift, w, h, reuse);
+    curveCanvasCleared = false; // the IFS paint covers the whole canvas
   } else {
     // Pan/zoom: show the old image moved into place at once, then refine on top of it.
     // The kaleidoscope folds around the centre: a pan is not a rigid shift of the image.
@@ -204,18 +216,54 @@ function startViewJob(paused = false): void {
       [view, back] = [back, view];
       renderer.present(view);
     }
-    const passes = previewPass && params.samples > 1 ? [1, params.samples] : [params.samples];
+    // While the Julia set breathes every frame is replaced at once: one sample per pixel is enough.
+    const passes = breathing() && !animationPaused ? [1] : previewPass && params.samples > 1 ? [1, params.samples] : [params.samples];
     const tiles = planTiles(view.width, view.height, tileSizeFor(params, params.samples), passes);
     viewJob = new RenderJob(tiles, snapshot, colorShift);
+    offscreenJob = breathing() && !animationPaused;
   }
   previewPass = false;
   if (paused) viewJob.paused = true;
 }
 
 const cycling = () => params.cycleSpeed !== 0;
+/** Julia that breathes: the constant c circles around (juliaCx, juliaCy), one frame per render. */
+const breathing = () => params.breathe && params.julia && params.family === COMPLEX;
+const animating = () => cycling() || breathing();
+let breathPhase = 0;
+/**
+ * The current RenderJob draws into `back` and is swapped in when complete: animation frames
+ * then replace each other whole instead of tile by tile.
+ */
+let offscreenJob = false;
+
+const animationKeys = () => [`${breathing()}|${params.breatheSpeed}`, `${params.cycleSpeed}`];
+let lastAnimation = animationKeys();
+/** Breathing phase of the frame on screen (the offscreen job may already draw the next one). */
+let shownPhase = 0;
+let jobPhase = 0;
+
+/** Moves the Julia constant of `p` to the current point of the breathing circle. */
+function applyBreath(p: Params): void {
+  if (!breathing()) return;
+  const a = 2 * Math.PI * breathPhase;
+  p.juliaCx += p.breatheRadius * Math.cos(a);
+  p.juliaCy += p.breatheRadius * Math.sin(a);
+}
+
+/** Params of what is on screen (with the breathing offset), for export. */
+function liveParams(): Params {
+  const p = structuredClone(params);
+  applyBreath(p);
+  return p;
+}
 const viewRunning = () => !!viewJob && !viewJob.done && !viewJob.paused;
 
 function stop(): void {
+  if (ifsExport) {
+    ifsExport.cancelled = true;
+    return;
+  }
   if (exportJob) {
     exportJob.dispose();
     exportJob = null;
@@ -225,6 +273,14 @@ function stop(): void {
   if (analysis) {
     cancelAnalysis();
     dimension.message('Calcolo annullato.');
+  }
+  // The breathing frame on screen has one sample per pixel: when it stops, render that same
+  // frame again at full quality (a second Esc pauses that render).
+  if (breathing() && !animationPaused && params.family === COMPLEX && params.samples > 1) {
+    animationPaused = true;
+    breathPhase = shownPhase;
+    startViewJob();
+    return;
   }
   if (viewJob && !viewJob.done) viewJob.paused = true;
   animationPaused = true;
@@ -236,17 +292,21 @@ function resume(): void {
   lastCycleStep = performance.now();
 }
 
-const canStop = () => !!exportJob || !!analysis || viewRunning() || (cycling() && !animationPaused);
-const canResume = () => (!!viewJob && viewJob.paused && !viewJob.done) || (cycling() && animationPaused);
+const canStop = () => !!ifsExport || !!exportJob || !!analysis || viewRunning() || (animating() && !animationPaused);
+const canResume = () => (!!viewJob && viewJob.paused && !viewJob.done) || (animating() && animationPaused);
 
 function showFamily(): void {
-  const curves = params.family === CURVES;
-  curveCanvas.hidden = !curves;
+  curveCanvas.hidden = params.family === COMPLEX;
 }
 
 // --- UI -----------------------------------------------------------------
 const ui = buildGui(params, {
   changed: () => {
+    // Switching an animation on (or changing its speed) starts it even after an earlier Esc;
+    // switching one off leaves a paused one paused.
+    const [breath, cycle] = animationKeys();
+    if ((breath !== lastAnimation[0] && breathing()) || (cycle !== lastAnimation[1] && cycling())) resume();
+    lastAnimation = [breath, cycle];
     showFamily();
     resize();
     invalidate();
@@ -268,7 +328,7 @@ const ui = buildGui(params, {
     showFamily();
     invalidate();
   },
-  exportPng: () => startExport(params, currentShift(), canvas.width, canvas.height),
+  exportPng: () => startExport(liveParams(), currentShift(), canvas.width, canvas.height),
 });
 
 function resetView(): void {
@@ -299,6 +359,7 @@ const gallery = new GalleryView($('#gallery'), store, {
   onRestore: (img: SavedImage) => {
     commit();
     restoreParams(params, img.params);
+    lastAnimation = animationKeys();
     params.colorOffset = (params.colorOffset + img.colorShift) % 1;
     colorShift = 0;
     ui.refresh();
@@ -331,7 +392,7 @@ const dimension = new DimensionPanel($('#dimension'), () => startAnalysis(), (op
   btnDimension.setAttribute('aria-expanded', String(open));
   if (open) {
     gallery.toggle(false);
-    if (params.family === CURVES) startAnalysis();
+    if (params.family !== COMPLEX) startAnalysis();
     else dimension.message('Premi “Calcola” per stimare la dimensione del bordo nella vista corrente.');
   } else {
     cancelAnalysis();
@@ -342,7 +403,7 @@ const dimension = new DimensionPanel($('#dimension'), () => startAnalysis(), (op
 btnRun.addEventListener('click', () => (canStop() ? stop() : resume()));
 btnUndo.addEventListener('click', undo);
 btnSave.addEventListener('click', () => void saveView());
-btnExport.addEventListener('click', () => startExport(params, currentShift(), canvas.width, canvas.height));
+btnExport.addEventListener('click', () => startExport(liveParams(), currentShift(), canvas.width, canvas.height));
 btnGallery.addEventListener('click', () => gallery.toggle());
 btnDimension.addEventListener('click', () => dimension.toggle());
 
@@ -391,7 +452,7 @@ window.addEventListener(
         void saveView();
         break;
       case 'e':
-        startExport(params, currentShift(), canvas.width, canvas.height);
+        startExport(liveParams(), currentShift(), canvas.width, canvas.height);
         break;
       case 'g':
         showChrome();
@@ -507,6 +568,9 @@ function step(now: number): void {
   if (viewJob instanceof CurveJob && viewRunning()) {
     viewJob.step(curveCtx, curveCanvas.width, curveCanvas.height, 12);
     if (viewJob.done) onViewDone(viewJob);
+  } else if (viewJob instanceof IfsJob && viewRunning()) {
+    viewJob.step(curveCtx, 12);
+    if (viewJob.done) onViewDone(viewJob);
   }
 
   if (pacer.ready(now)) {
@@ -521,12 +585,16 @@ function step(now: number): void {
       for (let t = job.peek(); t && (used === 0 || used + tileCost(t, job.params) <= share); t = job.peek()) {
         job.take();
         used += tileCost(t, job.params);
-        renderer.drawTile(view, job.params, { colorShift: job.colorShift, samples: t.samples }, {
+        renderer.drawTile(offscreenJob ? back : view, job.params, { colorShift: job.colorShift, samples: t.samples }, {
           res: [view.width, view.height],
           dst: [t.x, t.y, t.w, t.h],
         });
       }
-      renderer.present(view);
+      if (offscreenJob && job.done) {
+        [view, back] = [back, view];
+        shownPhase = jobPhase;
+      }
+      if (!offscreenJob || job.done) renderer.present(view);
       budget -= used;
       worked = true;
       if (job.done) onViewDone(job);
@@ -546,12 +614,14 @@ function step(now: number): void {
     if (worked) pacer.submitted(now);
   }
 
-  // Colour cycling: once a frame is complete, advance the palette and render the next one.
-  if (cycling() && !animationPaused && viewJob?.done && !restartPending) {
-    colorShift = (colorShift + Math.min(0.1, (now - lastCycleStep) / 1000) * params.cycleSpeed + 1) % 1;
+  // Colour cycling / breathing Julia: once a frame is complete, advance and render the next one.
+  if (animating() && !animationPaused && viewJob?.done && !restartPending) {
+    const dt = Math.min(0.1, (now - lastCycleStep) / 1000);
+    if (cycling()) colorShift = (colorShift + dt * params.cycleSpeed + 1) % 1;
+    if (breathing()) breathPhase = (breathPhase + dt * params.breatheSpeed) % 1;
     lastCycleStep = now;
     startViewJob();
-  } else if (!cycling() || animationPaused) {
+  } else if (!animating() || animationPaused) {
     lastCycleStep = now;
   }
 }
@@ -559,7 +629,7 @@ function step(now: number): void {
 function onViewDone(job: ViewJob): void {
   lastDone = job;
   // Curves: the estimate depends only on curve and depth, recompute when those change.
-  if (job instanceof CurveJob && dimension.isOpen && curveDimKey() !== shownCurveDim) startAnalysis();
+  if (!(job instanceof RenderJob) && dimension.isOpen && curveDimKey() !== shownCurveDim) startAnalysis();
 }
 
 requestAnimationFrame(frame);
@@ -578,33 +648,41 @@ function updateStatus(): void {
   let live: string;
   let value = 1;
   let state = 'idle';
-  const curves = params.family === CURVES;
+  // Curves and IFS: drawn on the CPU, no iterations or precision limits to report.
+  const curves = params.family !== COMPLEX;
   const verb = curves ? 'Costruzione' : 'Rendering';
   if (exportJob) {
     value = exportJob.job.progress;
     state = 'export';
     text = `Esportazione ${exportJob.width}×${exportJob.height}: ${Math.floor(value * 100)}% · Esc annulla`;
     live = 'Esportazione in corso';
+  } else if (ifsExport) {
+    value = ifsExport.progress;
+    state = 'export';
+    text = `Esportazione ${ifsExport.w}×${ifsExport.h}: ${Math.floor(value * 100)}% · Esc annulla`;
+    live = 'Esportazione in corso';
   } else if (encoding) {
     state = 'export';
     text = live = 'Codifica PNG…';
-  } else if (viewJob && !viewJob.done) {
+  } else if (viewJob && !viewJob.done && !(breathing() && !animationPaused && !viewJob.paused)) {
     value = viewJob.progress;
     state = viewJob.paused ? 'paused' : 'running';
     text = viewJob.paused
       ? `Interrotto al ${Math.floor(value * 100)}% · Spazio riprende`
       : `${verb} ${Math.floor(value * 100)}% · Esc interrompe`;
     live = viewJob.paused ? 'Interrotto' : `${verb} in corso`;
-  } else if (cycling()) {
+  } else if (animating()) {
     state = animationPaused ? 'paused' : 'cycling';
-    text = live = animationPaused ? 'Animazione in pausa · Spazio riprende' : 'Animazione colori · Esc ferma';
+    const what = breathing() ? 'Julia che respira' : 'Animazione colori';
+    text = live = animationPaused ? 'Animazione in pausa · Spazio riprende' : `${what} · Esc ferma`;
   } else if (viewJob) {
     text = `Completato in ${viewJob.elapsed.toFixed(2)} s`;
     live = 'Completato';
   } else {
     text = live = '';
   }
-  if (curves && viewJob instanceof CurveJob) text += ` · ${viewJob.path.segments.toLocaleString('it-IT')} segmenti`;
+  if (viewJob instanceof CurveJob) text += ` · ${viewJob.path.drawn.toLocaleString('it-IT')} segmenti`;
+  if (viewJob instanceof IfsJob) text += ` · ${(viewJob.points / 1e6).toLocaleString('it-IT', { maximumFractionDigits: 1 })} M punti`;
   const iters = effectiveIter(params);
   const cost = relativeCost(params, canvas.width * canvas.height, iters);
   if (cost > 20 && state !== 'export') text += ` · calcolo ×${Math.round(cost)} più pesante della vista iniziale`;
@@ -634,8 +712,10 @@ function updateStatus(): void {
     warnedPrecision = true;
     toast(
       floor === MIN_SCALE
-        ? 'Zoom massimo per questo frattale. Lo zoom profondo funziona con Mandelbrot e Julia (esponente 2).'
-        : 'Zoom massimo raggiunto (×10²⁸): oltre serve più precisione numerica.',
+        ? 'Zoom massimo per questo frattale: lo zoom profondo richiede un esponente intero.'
+        : floor === DF_MIN_SCALE
+          ? 'Zoom massimo in doppia precisione raggiunto (×10¹¹).'
+          : 'Zoom massimo raggiunto (×10²⁸): oltre serve più precisione numerica.',
     );
   } else if (params.scale > floor * 1.5) {
     warnedPrecision = false;
@@ -643,7 +723,7 @@ function updateStatus(): void {
 
   const zoom = 1 / params.scale;
   const digits = Math.min(16, Math.max(6, Math.ceil(-Math.log10(params.scale)) + 3));
-  const deep = !curves && isDeep(params) ? ' · zoom profondo' : '';
+  const deep = curves ? '' : isDeep(params) ? ' · zoom profondo' : isDoubleFloat(params) ? ' · doppia precisione' : '';
   setText(
     'hud',
     hud,
@@ -658,12 +738,40 @@ function updateStatus(): void {
 // Curves: box counting on the polyline. Complex family: a GPU pass renders class ids
 // (escaped / inside, Newton basin), their boundary is box-counted on the pixel grid.
 let analysis: { job: RenderJob; target: RenderTarget } | null = null;
-/** Curve dimension results by `curve@depth`: they do not depend on the view. */
+/** Curve (`curve@depth`) and IFS (`ifs:name`) dimension results: they do not depend on the view. */
 const curveDimCache = new Map<string, DimensionResult>();
 let shownCurveDim = '';
 
 function curveDimKey(): string {
+  if (params.family === NATURE) return `ifs:${params.ifs}${params.ifs === FLAME_RANDOM ? `#${params.flameSeed}` : ''}`;
   return `${params.curve}@${clampDepth(CURVE_DEFS[params.curve], params.curveDepth)}`;
+}
+
+/** Box counting for the CPU families; the inputs are captured, params may change meanwhile. */
+function cpuDimension(p: Params): DimensionResult {
+  if (p.family === NATURE) {
+    const def = ifsDef(p.ifs, p.flameSeed);
+    const N = 2_000_000;
+    return analyse(
+      boxCountPoints(samplePoints(ifsShape(p.ifs, p.flameSeed), N)),
+      `Box-counting su ${N.toLocaleString('it-IT')} punti del gioco del caos. Si contano le caselle di lato ε ` +
+        'che contengono punti; D è la pendenza della retta. I punti grigi sono scale così fini che i punti ' +
+        'non bastano a riempire le caselle.',
+      def.dimension,
+      def.dimensionNote,
+    );
+  }
+  const def = CURVE_DEFS[p.curve];
+  const depth = clampDepth(def, p.curveDepth);
+  const path = buildCurve(p.curve, depth);
+  return analyse(
+    boxCountPolyline(path.points, path.segmentLength),
+    `Box-counting sulla curva al livello ${depth} (${path.drawn.toLocaleString('it-IT')} segmenti). ` +
+      'Si contano le caselle di lato ε toccate dalla curva; D è la pendenza della retta. ' +
+      'I punti grigi sono scale più piccole di un segmento, dove la curva sembra una semplice linea (pendenza → 1).',
+    def.dimension,
+    def.dimensionNote,
+  );
 }
 
 function cancelAnalysis(): void {
@@ -674,7 +782,7 @@ function cancelAnalysis(): void {
 
 function startAnalysis(): void {
   cancelAnalysis();
-  if (params.family === CURVES) {
+  if (params.family !== COMPLEX) {
     const key = curveDimKey();
     const cached = curveDimCache.get(key);
     shownCurveDim = key;
@@ -682,20 +790,10 @@ function startAnalysis(): void {
     dimension.busy('Calcolo…');
     // Let the "Calcolo…" text paint before the (synchronous) count.
     // Captured now: params may change before the timeout fires, and the result is cached under `key`.
-    const curve = params.curve;
-    const def = CURVE_DEFS[curve];
-    const depth = clampDepth(def, params.curveDepth);
+    const p = structuredClone(params);
     setTimeout(() => {
       try {
-        const path = buildCurve(curve, depth);
-        const res = analyse(
-            boxCountPolyline(path.points, path.segmentLength),
-            `Box-counting sulla curva al livello ${depth} (${path.segments.toLocaleString('it-IT')} segmenti). ` +
-              'Si contano le caselle di lato ε toccate dalla curva; D è la pendenza della retta. ' +
-              'I punti grigi sono scale più piccole di un segmento, dove la curva sembra una semplice linea (pendenza → 1).',
-            def.dimension,
-            def.dimensionNote,
-          );
+        const res = cpuDimension(p);
         curveDimCache.set(key, res);
         if (shownCurveDim === key) dimension.show(res);
       } catch (e) {
@@ -767,6 +865,17 @@ function currentShift(): number {
   return viewJob?.colorShift ?? colorShift;
 }
 
+/**
+ * Params to store with a saved image. A breathing Julia is saved as the frame it shows: its c
+ * already carries the breathing offset, so breathing must be off or reopening it would circle
+ * around the offset point (and drift further at every save).
+ */
+function frozen(p: Params): Params {
+  const q = structuredClone(p);
+  if (q.breathe && q.julia && q.family === COMPLEX) q.breathe = false;
+  return q;
+}
+
 async function addToGallery(src: HTMLCanvasElement, blob: Blob, p: Params, shift: number, partial: boolean): Promise<SavedImage> {
   const img: SavedImage = {
     created: Date.now(),
@@ -774,7 +883,7 @@ async function addToGallery(src: HTMLCanvasElement, blob: Blob, p: Params, shift
     height: src.height,
     blob,
     thumb: await makeThumbnail(src),
-    params: structuredClone(p),
+    params: frozen(p),
     colorShift: shift,
     partial,
   };
@@ -784,7 +893,7 @@ async function addToGallery(src: HTMLCanvasElement, blob: Blob, p: Params, shift
 }
 
 function snapshotView(): HTMLCanvasElement {
-  if (params.family === CURVES) {
+  if (params.family !== COMPLEX) {
     const c = document.createElement('canvas');
     c.width = curveCanvas.width;
     c.height = curveCanvas.height;
@@ -803,7 +912,7 @@ async function saveView(): Promise<void> {
   toast('Salvataggio…');
   try {
     // While colours cycle the next frame is always in progress: the screen shows the last complete one.
-    const job = cycling() && !viewJob.done && lastDone ? lastDone : viewJob;
+    const job = animating() && !viewJob.done && lastDone ? lastDone : viewJob;
     const partial = !job.done;
     const src = snapshotView();
     const blob = await canvasToBlob(src);
@@ -826,6 +935,7 @@ function startExport(p: Params, shift: number, baseW: number, baseH: number): vo
     return toast(`${w}×${h} è troppo grande: scegli una dimensione minore o riduci la risoluzione.`, 'error');
   }
   if (p.family === CURVES) return void exportCurve(structuredClone(p), shift, w, h);
+  if (p.family === NATURE) return void exportIfs(structuredClone(p), shift, w, h);
   try {
     exportJob = new ExportJob(renderer, structuredClone(p), shift, w, h);
   } catch (e) {
@@ -853,6 +963,41 @@ async function exportCurve(p: Params, shift: number, w: number, h: number): Prom
     toastError(e);
   } finally {
     encoding = false;
+  }
+}
+
+/** Running IFS export (Esc sets `cancelled`). */
+let ifsExport: { cancelled: boolean; progress: number; w: number; h: number } | null = null;
+/** About a minute of chaos game: big exports at high density get fewer points per pixel. */
+const IFS_EXPORT_MAX_POINTS = 1.5e9;
+
+/** IFS: the chaos game replayed at the target size, in slices so the page stays responsive. */
+async function exportIfs(p: Params, shift: number, w: number, h: number): Promise<void> {
+  encoding = true;
+  const run = (ifsExport = { cancelled: false, progress: 0, w, h });
+  try {
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const ctx = out.getContext('2d');
+    if (!ctx) throw new Error(`Il browser non riesce a creare un'immagine ${w}×${h}.`);
+    const job = new IfsJob(ifsShape(p.ifs, p.flameSeed), p, shift, w, h, undefined, IFS_EXPORT_MAX_POINTS);
+    job.previewPaints = false;
+    let shownPct = -1;
+    while (!job.done) {
+      if (run.cancelled) return toast('Esportazione annullata');
+      job.step(ctx, 30);
+      run.progress = job.progress;
+      const pct = Math.floor(job.progress * 100);
+      if (pct !== shownPct) toast(`Disegno ${w}×${h}: ${(shownPct = pct)}% · Esc annulla`);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    await deliver(out, p, shift);
+  } catch (e) {
+    toastError(e);
+  } finally {
+    encoding = false;
+    ifsExport = null;
   }
 }
 

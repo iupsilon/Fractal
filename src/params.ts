@@ -1,3 +1,5 @@
+import { CURVE_DEFS, DEFAULT_CURVE } from './curves';
+import { DEFAULT_IFS, IFS_NAMES } from './ifs';
 export type Vec3 = [number, number, number];
 
 // Values are the shader's u_type / u_colorMode ints (see fractal.frag.glsl).
@@ -14,7 +16,26 @@ export const FRACTAL_TYPES = {
   'Magnet I': 9,
   'Magnet II': 10,
   Halley: 11,
+  'Ibrido alternato': 12,
+  Gorgo: 13,
 } as const;
+
+/** Letters of the Hybrid sequence → escape-time type used for that step. */
+export const HYBRID_LETTERS: Record<string, number> = {
+  M: FRACTAL_TYPES.Mandelbrot,
+  B: FRACTAL_TYPES['Burning Ship'],
+  T: FRACTAL_TYPES.Tricorn,
+  C: FRACTAL_TYPES.Celtic,
+  U: FRACTAL_TYPES.Buffalo,
+  P: FRACTAL_TYPES.Perpendicolare,
+};
+export const HYBRID_MAX = 8;
+
+/** The Hybrid sequence as shader type ids (unknown letters dropped, at least one step). */
+export function hybridSequence(text: string): number[] {
+  const seq = [...text.toUpperCase()].filter((ch) => ch in HYBRID_LETTERS).map((ch) => HYBRID_LETTERS[ch]);
+  return seq.length ? seq.slice(0, HYBRID_MAX) : [FRACTAL_TYPES.Mandelbrot];
+}
 
 export const COLOR_MODES = {
   'Smooth (iterazioni)': 0,
@@ -48,9 +69,11 @@ export const hasPower = (type: number) => !FIXED_DEGREE.includes(type);
 export const FAMILIES = {
   'Piano complesso': 0,
   'Curve (L-system)': 1,
+  'Natura (IFS)': 2,
 } as const;
 export const COMPLEX = FAMILIES['Piano complesso'];
 export const CURVES = FAMILIES['Curve (L-system)'];
+export const NATURE = FAMILIES['Natura (IFS)'];
 
 export interface Params {
   family: number;
@@ -66,12 +89,25 @@ export interface Params {
   /** Phoenix: weight p of the previous term, z' = z² + c + p·z₋₁. */
   phoenixPx: number;
   phoenixPy: number;
+  /** Hybrid: sequence of letters (see HYBRID_LETTERS), one per step, repeated. */
+  hybrid: string;
+  /** Vortex: rotation of z per unit of |z|, in radians. */
+  twist: number;
+  /** Julia that breathes: c moves on a circle of this radius around (juliaCx, juliaCy). */
+  breathe: boolean;
+  breatheRadius: number;
+  breatheSpeed: number; // turns per second
   // L-system curve (see curves.ts)
   curve: string;
   curveDepth: number;
   lineWidth: number; // fraction of the segment length
   glow: boolean;
   buildSeconds: number; // 0 = draw at once
+  // iterated function system (see ifs.ts)
+  ifs: string;
+  ifsQuality: number; // chaos-game points per pixel
+  ifsGamma: number; // brightness curve of the density
+  flameSeed: number; // seed of the generated flame (ifs = FLAME_RANDOM)
   /** Iterations grow with zoom (see deep.ts effectiveIter). */
   autoIter: boolean;
   // view: centre = centerX + centerXLo (double-double, for deep zoom)
@@ -118,11 +154,12 @@ type View = { centerX: number; centerY: number; centerXLo: number; centerYLo: nu
 
 export function defaultView(p: Pick<Params, 'family' | 'type' | 'julia'>): View {
   const v = (centerX: number, centerY: number, scale: number): View => ({ centerX, centerY, centerXLo: 0, centerYLo: 0, scale });
-  if (p.family === CURVES) return v(0.5, 0.5, 0.62);
+  if (p.family !== COMPLEX) return v(0.5, 0.5, 0.62);
   if (p.type === LAMBDA) return p.julia ? v(0.5, 0, 1.2) : v(1, 0, 3.2);
   if (isMagnet(p.type)) return p.julia ? v(1, 0, 2.5) : v(1.4, 0, 2.6);
   if (p.julia || isRootFinding(p.type)) return v(0, 0, 1.6);
   if (p.type === FRACTAL_TYPES.Phoenix) return v(-0.3, 0, 1.4);
+  if (p.type === FRACTAL_TYPES['Ibrido alternato'] || p.type === FRACTAL_TYPES.Gorgo) return v(-0.5, 0, 1.5);
   if (p.type === FRACTAL_TYPES.Celtic) return v(-0.5, 0, 1.4);
   if (p.type === FRACTAL_TYPES.Buffalo) return v(-0.5, 0.3, 2);
   if (p.type === FRACTAL_TYPES.Perpendicolare) return v(-0.6, 0, 1.4);
@@ -144,12 +181,21 @@ export function createDefaultParams(): Params {
     relax: 1,
     phoenixPx: -0.5,
     phoenixPy: 0,
+    hybrid: 'MMB',
+    twist: 0.6,
+    breathe: false,
+    breatheRadius: 0.04,
+    breatheSpeed: 0.05,
     autoIter: true,
     curve: 'Hilbert',
     curveDepth: 6,
     lineWidth: 0.35,
     glow: true,
     buildSeconds: 4,
+    ifs: 'Felce di Barnsley',
+    ifsQuality: 30,
+    ifsGamma: 0.5,
+    flameSeed: 1,
     ...defaultView({ family: COMPLEX, type: FRACTAL_TYPES.Mandelbrot, julia: false }),
     rotation: 0,
     samples: 2,
@@ -207,6 +253,9 @@ const oneOf = <T>(v: T, allowed: readonly T[], fallback: T) => (allowed.includes
 export function sanitizeParams(p: Params): void {
   const def = createDefaultParams();
   p.family = oneOf(p.family, Object.values(FAMILIES), def.family);
+  // Names come from saved data too (gallery, localStorage): unknown presets fall back.
+  p.curve = oneOf(p.curve, Object.keys(CURVE_DEFS), DEFAULT_CURVE);
+  p.ifs = oneOf(p.ifs, IFS_NAMES, DEFAULT_IFS);
   p.type = oneOf(p.type, Object.values(FRACTAL_TYPES), def.type);
   p.colorMode = oneOf(p.colorMode, Object.values(COLOR_MODES), def.colorMode);
   p.power = clamp(p.power, 1.5, 8);
@@ -215,9 +264,18 @@ export function sanitizeParams(p: Params): void {
   p.relax = clamp(p.relax, 0.1, 2);
   p.phoenixPx = clamp(p.phoenixPx, -2, 2);
   p.phoenixPy = clamp(p.phoenixPy, -2, 2);
+  p.hybrid = hybridSequence(p.hybrid)
+    .map((t) => Object.keys(HYBRID_LETTERS).find((k) => HYBRID_LETTERS[k] === t))
+    .join('');
+  p.twist = clamp(p.twist, -3, 3);
+  p.breatheRadius = clamp(p.breatheRadius, 0.001, 0.5);
+  p.breatheSpeed = clamp(p.breatheSpeed, 0.005, 0.5);
   p.curveDepth = Math.round(clamp(p.curveDepth, 0, 16));
   p.lineWidth = clamp(p.lineWidth, 0.02, 1);
   p.buildSeconds = clamp(p.buildSeconds, 0, 30);
+  p.ifsQuality = clamp(p.ifsQuality, 1, 300);
+  p.ifsGamma = clamp(p.ifsGamma, 0.1, 2);
+  p.flameSeed = Math.round(clamp(p.flameSeed, 0, 999_999));
   p.scale = clamp(p.scale, MIN_SCALE_DEEP, MAX_SCALE);
   p.rotation = clamp(p.rotation, -180, 180);
   p.samples = oneOf(p.samples, [1, 2, 3, 4], def.samples);
@@ -250,6 +308,6 @@ export const PLACES: Record<string, { centerX: number; centerY: number; scale: n
 
 /** Relative GPU cost of a full-quality frame (1 = defaults at 1280×960). */
 export function relativeCost(p: Params, pixels: number, iterations: number): number {
-  if (p.family === CURVES) return 0;
+  if (p.family !== COMPLEX) return 0;
   return (pixels * p.samples * p.samples * iterations * (isRootFinding(p.type) ? 3 : isMagnet(p.type) ? 2 : 1) * (shades3d(p) ? 1.4 : 1)) / (1280 * 960 * 4 * 500);
 }

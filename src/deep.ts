@@ -7,7 +7,7 @@
  * tiny per-pixel difference dz_n (float32 is fine for small numbers, down to ~1e-37).
  * The view centre itself is kept as an unevaluated sum hi + lo of two float64 values.
  */
-import { CURVES, FRACTAL_TYPES, type Params } from './params';
+import { COMPLEX, FRACTAL_TYPES, hybridSequence, type Params } from './params';
 
 /** Below this scale the plain float32 shader pixelates: switch to perturbation. */
 export const DEEP_THRESHOLD = 5e-4;
@@ -68,15 +68,46 @@ export function centerDelta(a: Params, b: Params): [number, number] {
   return [a.centerX - b.centerX + (a.centerXLo - b.centerXLo), a.centerY - b.centerY + (a.centerYLo - b.centerYLo)];
 }
 
-// --- when perturbation applies ------------------------------------------------------
+// --- when deep zoom applies ----------------------------------------------------------
 
-/** Perturbation is implemented for z² + c (Mandelbrot and its Julia sets). */
+const T = FRACTAL_TYPES;
+/** Types iterated by perturbation: polynomial maps, with abs()/conjugate folds. */
+const PERTURBABLE: readonly number[] = [T.Mandelbrot, T['Burning Ship'], T.Tricorn, T.Celtic, T.Buffalo, T.Perpendicolare, T['Lambda (logistica)'], T['Ibrido alternato']];
+/** Types whose exponent is fixed (the power slider does not apply). */
+const FIXED: readonly number[] = [T.Perpendicolare, T['Lambda (logistica)']];
+/** Types computed in emulated double precision instead (rational, non-polynomial, or z₋₁ terms). */
+const DOUBLE_FLOAT: readonly number[] = [T.Newton, T.Halley, T.Phoenix, T['Magnet I'], T['Magnet II'], T.Gorgo];
+
+const integerPower = (p: Params) => Math.abs(p.power - Math.round(p.power)) < 1e-9 && p.power >= 2 && p.power <= 8;
+
+/**
+ * Perturbation needs the step to be a polynomial in z of integer degree (abs() and the
+ * conjugate are handled per component): z^n + c for n = 2…8 and its folded variants, Lambda,
+ * and Hybrid sequences of those.
+ */
 export function deepCapable(p: Params): boolean {
-  return p.family !== CURVES && p.type === FRACTAL_TYPES.Mandelbrot && p.power === 2;
+  return p.family === COMPLEX && PERTURBABLE.includes(p.type) && (FIXED.includes(p.type) || integerPower(p));
 }
+
+/**
+ * Other types go deeper with double-float arithmetic in the shader (two float32 per number,
+ * ~44 bits): slower, and limited to DF_MIN_SCALE. Root finding rounds its degree; Gorgo's
+ * power must be an integer (non-integer powers would need a double-float log/exp).
+ */
+export function doubleFloatCapable(p: Params): boolean {
+  if (p.family !== COMPLEX || !DOUBLE_FLOAT.includes(p.type)) return false;
+  return p.type !== T.Gorgo || integerPower(p);
+}
+
+/** Deepest zoom of the double-float path (relative precision ~1e-14, minus iteration losses). */
+export const DF_MIN_SCALE = 1e-11;
 
 export function isDeep(p: Params): boolean {
   return deepCapable(p) && p.scale < DEEP_THRESHOLD;
+}
+
+export function isDoubleFloat(p: Params): boolean {
+  return doubleFloatCapable(p) && p.scale < DEEP_THRESHOLD;
 }
 
 /**
@@ -84,80 +115,127 @@ export function isDeep(p: Params): boolean {
  * (mini-Mandelbrots, long spirals) need orbits far longer than the overview.
  */
 export function effectiveIter(p: Params): number {
-  if (!p.autoIter || p.family === CURVES) return p.maxIter;
+  if (!p.autoIter || p.family !== COMPLEX) return p.maxIter;
   const decades = Math.max(0, Math.log10(1.3 / p.scale));
   return Math.min(100_000, Math.round(p.maxIter * (1 + 0.15 * decades * decades)));
 }
 
 // --- reference orbit ---------------------------------------------------------------
 
-/** Orbit of z → z² + c from z0 in double-double, as float32 pairs; stops after the first escaped value. */
-function orbit(z0: [DD, DD], c: [DD, DD], maxIter: number, bail2: number): Float32Array {
-  let [zx, zy] = z0;
-  const [cx, cy] = c;
+type CDD = [DD, DD];
+const ZERO: DD = [0, 0];
+const ONE: DD = [1, 0];
+const neg = (a: DD): DD => [-a[0], -a[1]];
+const ddAbs = (a: DD): DD => (a[0] < 0 || (a[0] === 0 && a[1] < 0) ? neg(a) : a);
+
+function cmulDD(a: CDD, b: CDD): CDD {
+  return [ddSub(ddMul(a[0], b[0]), ddMul(a[1], b[1])), ddAdd(ddMul(a[0], b[1]), ddMul(a[1], b[0]))];
+}
+
+function cpowDD(z: CDD, n: number): CDD {
+  let r = z;
+  for (let k = 1; k < n; k++) r = cmulDD(r, z);
+  return r;
+}
+
+/** One step of type t (must match escapeStep in the shader) in double-double. */
+function stepDD(z: CDD, c: CDD, t: number, n: number): CDD {
+  if (t === T['Lambda (logistica)']) return cmulDD(c, cmulDD(z, [ddSub(ONE, z[0]), neg(z[1])]));
+  let w = z;
+  let deg = n;
+  if (t === T['Burning Ship']) w = [ddAbs(z[0]), ddAbs(z[1])];
+  else if (t === T.Tricorn) w = [z[0], neg(z[1])];
+  else if (t === T.Perpendicolare) {
+    w = [ddAbs(z[0]), z[1]];
+    deg = 2;
+  }
+  let q = cpowDD(w, deg);
+  if (t === T.Celtic) q = [ddAbs(q[0]), q[1]];
+  else if (t === T.Buffalo) q = [ddAbs(q[0]), ddAbs(q[1])];
+  else if (t === T.Perpendicolare) q = [q[0], neg(q[1])];
+  return [ddAdd(q[0], c[0]), ddAdd(q[1], c[1])];
+}
+
+/**
+ * Orbit from z0 in double-double, as float32 pairs; stops after the first escaped value.
+ * `types[(phase + i) % types.length]` is the map used at step i.
+ */
+function orbit(z0: CDD, c: CDD, maxIter: number, bail2: number, types: number[], phase: number, n: number): Float32Array {
+  let z = z0;
   const out = new Float32Array((maxIter + 1) * 2);
-  let n = 0;
-  for (; n <= maxIter; n++) {
-    const x = zx[0] + zx[1];
-    const y = zy[0] + zy[1];
-    out[2 * n] = x;
-    out[2 * n + 1] = y;
-    if (x * x + y * y > bail2) {
-      n++;
+  let k = 0;
+  for (; k <= maxIter; k++) {
+    const x = z[0][0] + z[0][1];
+    const y = z[1][0] + z[1][1];
+    out[2 * k] = x;
+    out[2 * k + 1] = y;
+    if (!(x * x + y * y <= bail2)) {
+      k++;
       break;
     }
-    const x2 = ddMul(zx, zx);
-    const y2 = ddMul(zy, zy);
-    const xy = ddMul(zx, zy);
-    zx = ddAdd(ddSub(x2, y2), cx);
-    zy = ddAdd([xy[0] * 2, xy[1] * 2], cy);
+    z = stepDD(z, c, types[(phase + k) % types.length], n);
   }
-  return out.subarray(0, Math.min(n, maxIter + 1) * 2);
+  return out.subarray(0, Math.min(k, maxIter + 1) * 2);
 }
 
 export interface ReferenceOrbits {
-  /** Both orbits back to back, as float32 (x, y) pairs. */
+  /** All orbits back to back, as float32 (x, y) pairs. */
   data: Float32Array;
   /** Orbit at the view centre: entries [0, len). */
   len: number;
   /**
-   * Orbit of the critical point 0, used when rebasing: entries [critStart, critStart + critLen).
-   * Rebasing means dz = z, so the orbit rebased onto must start at 0. For Mandelbrot that is the
-   * centre orbit itself (critStart 0); for Julia the centre orbit starts at the centre, so a
-   * second orbit from 0 is needed (rebasing onto the centre would make dz ≈ |centre| and merge
-   * neighbouring pixels).
+   * Orbits of the critical point, used when rebasing, one per phase of the Hybrid sequence
+   * (crit[k] starts with the map of step k; one entry for other types): entries
+   * [start, start + len). Rebasing means dz = z − critical point, so the orbit rebased onto
+   * must start there. For the Mandelbrot-like (non-Julia) sets that is the centre orbit itself
+   * for phase 0; for Julia the centre orbit starts at the centre, so separate orbits are needed
+   * (rebasing onto the centre would make dz ≈ |centre| and merge neighbouring pixels).
    */
-  critStart: number;
-  critLen: number;
+  crit: { start: number; len: number }[];
+}
+
+/** Lambda's bailout is raised in the shader (filled Julia set reaches about 1 + 1/|λ|). */
+function bailout2(p: Params, c: CDD): number {
+  let bail = p.bailout;
+  if (p.type === T['Lambda (logistica)']) bail = Math.max(bail, 2 + 2 / Math.max(Math.hypot(c[0][0], c[1][0]), 1e-3));
+  return Math.max(bail * bail, 4);
 }
 
 /**
- * Z_0 … Z_M at the view centre (Mandelbrot: Z_0 = 0, c = centre; Julia: Z_0 = centre,
- * c = Julia constant), plus the critical orbit for Julia. Orbits stop early if they escape.
+ * Z_0 … Z_M at the view centre (Mandelbrot-like: Z_0 = critical point, c = centre; Julia:
+ * Z_0 = centre, c = Julia constant), plus the critical orbits for rebasing. Orbits stop early
+ * if they escape. Burning Ship and Buffalo flip the imaginary axis, as the shader does.
  */
 export function referenceOrbit(p: Params): ReferenceOrbits {
   const maxIter = effectiveIter(p);
-  const bail2 = Math.max(p.bailout * p.bailout, 4);
-  const center: [DD, DD] = [
+  const flip = p.type === T['Burning Ship'] || p.type === T.Buffalo ? -1 : 1;
+  const center: CDD = [
     [p.centerX, p.centerXLo],
-    [p.centerY, p.centerYLo],
+    [flip * p.centerY, flip * p.centerYLo],
   ];
-  const zero: [DD, DD] = [
-    [0, 0],
-    [0, 0],
-  ];
-  if (!p.julia) {
-    const data = orbit(zero, center, maxIter, bail2);
-    return { data, len: data.length / 2, critStart: 0, critLen: data.length / 2 };
+  const critical: CDD = p.type === T['Lambda (logistica)'] ? [[0.5, 0], ZERO] : [ZERO, ZERO];
+  const types = p.type === T['Ibrido alternato'] ? hybridSequence(p.hybrid) : [p.type];
+  const n = Math.round(p.power);
+  const c: CDD = p.julia ? [[p.juliaCx, 0], [flip * p.juliaCy, 0]] : center;
+  const bail2 = bailout2(p, c);
+  const parts: Float32Array[] = [p.julia ? orbit(center, c, maxIter, bail2, types, 0, n) : orbit(critical, c, maxIter, bail2, types, 0, n)];
+  const crit: { start: number; len: number }[] = [];
+  let offset = parts[0].length / 2;
+  for (let k = 0; k < types.length; k++) {
+    if (k === 0 && !p.julia) {
+      crit.push({ start: 0, len: offset });
+      continue;
+    }
+    const o = orbit(critical, c, maxIter, bail2, types, k, n);
+    crit.push({ start: offset, len: o.length / 2 });
+    parts.push(o);
+    offset += o.length / 2;
   }
-  const jc: [DD, DD] = [
-    [p.juliaCx, 0],
-    [p.juliaCy, 0],
-  ];
-  const main = orbit(center, jc, maxIter, bail2);
-  const crit = orbit(zero, jc, maxIter, bail2);
-  const data = new Float32Array(main.length + crit.length);
-  data.set(main);
-  data.set(crit, main.length);
-  return { data, len: main.length / 2, critStart: main.length / 2, critLen: crit.length / 2 };
+  const data = new Float32Array(offset * 2);
+  let at = 0;
+  for (const part of parts) {
+    data.set(part, at);
+    at += part.length;
+  }
+  return { data, len: parts[0].length / 2, crit };
 }

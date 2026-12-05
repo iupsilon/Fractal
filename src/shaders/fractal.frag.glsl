@@ -16,7 +16,7 @@ uniform bool u_classify;     // output class ids instead of colours (fractal dim
 // Fractal (u_type values must match FRACTAL_TYPES in params.ts)
 uniform int u_type;          // 0 Mandelbrot, 1 Burning Ship, 2 Tricorn, 3 Newton, 4 Celtic,
                              // 5 Buffalo, 6 Perpendicular, 7 Phoenix, 8 Lambda, 9 Magnet I,
-                             // 10 Magnet II, 11 Halley
+                             // 10 Magnet II, 11 Halley, 12 Hybrid, 13 Vortex
 uniform bool u_julia;        // escape-time: Julia set of u_juliaC; Newton: Nova (+c)
 uniform vec2 u_juliaC;
 uniform float u_power;
@@ -24,15 +24,26 @@ uniform int u_maxIter;
 uniform float u_bailout;
 uniform float u_relax;       // Newton step multiplier
 uniform vec2 u_phoenixP;     // Phoenix: z' = z² + c + p·z₋₁
+uniform int u_hybrid[8];     // Hybrid: escape-time type used at step i is u_hybrid[i % u_hybridLen]
+uniform int u_hybridLen;
+uniform float u_twist;       // Vortex: z turns by u_twist·|z| radians before each step
 
 // Deep zoom (perturbation): reference orbit Z_n at the view centre, one texel per n, followed
-// (Julia only) by the orbit of the critical point 0 used for rebasing. Mandelbrot's centre
-// orbit already starts at 0, so there u_critStart = 0 and u_critLen = u_refLen.
+// by the orbits of the critical point used for rebasing, one per phase of the Hybrid sequence
+// (u_critStart[k] starts with the map of step k; other types use k = 0 only). For the
+// Mandelbrot-like sets the centre orbit already starts at the critical point, so there
+// u_critStart[0] = 0 and u_critLen[0] = u_refLen.
 uniform bool u_deep;
 uniform highp sampler2D u_ref;
 uniform int u_refLen;
-uniform int u_critStart;
-uniform int u_critLen;
+uniform int u_critStart[8];
+uniform int u_critLen[8];
+
+// Deep zoom (double-float): types perturbation cannot handle iterate with two float32 per
+// number. The centre is u_center + u_centerLo; u_zero is 0, unknown to the compiler (see bar).
+uniform bool u_df;
+uniform vec2 u_centerLo;
+uniform uint u_zero;
 
 // Colouring (u_colorMode values must match COLOR_MODES in params.ts)
 uniform int u_colorMode;     // 0 smooth, 1 point trap, 2 cross trap, 3 stripe average
@@ -80,15 +91,25 @@ float degree() {
   return (u_type >= 6 && u_type <= 10) ? 2.0 : u_power;
 }
 
-// One step of the escape-time map (Phoenix is handled by the caller: it needs z₋₁).
-vec2 escapeStep(vec2 z, vec2 c) {
-  if (u_type == 6) return vec2(z.x * z.x - z.y * z.y, -2.0 * abs(z.x) * z.y) + c;  // Perpendicular
-  if (u_type == 8) return cmul(c, cmul(z, vec2(1.0, 0.0) - z));                   // Lambda: λ z (1 − z)
-  if (u_type == 9) {                                                              // Magnet I
+// Map type actually used at step i (Hybrid alternates between several).
+int stepType(int i) {
+  return u_type == 12 ? u_hybrid[i % u_hybridLen] : u_type;
+}
+
+// One step of the escape-time map of type t (Phoenix is handled by the caller: it needs z₋₁).
+vec2 escapeStep(vec2 z, vec2 c, int t) {
+  if (t == 13) {                         // Vortex: twist proportional to |z|, then z^p + c
+    float a = u_twist * length(z);
+    z = cmul(z, vec2(cos(a), sin(a)));
+    return ((u_power == 2.0) ? cmul(z, z) : cpow(z, u_power)) + c;
+  }
+  if (t == 6) return vec2(z.x * z.x - z.y * z.y, -2.0 * abs(z.x) * z.y) + c;  // Perpendicular
+  if (t == 8) return cmul(c, cmul(z, vec2(1.0, 0.0) - z));                   // Lambda: λ z (1 − z)
+  if (t == 9) {                                                              // Magnet I
     vec2 q = cdiv(cmul(z, z) + c - vec2(1.0, 0.0), 2.0 * z + c - vec2(2.0, 0.0));
     return cmul(q, q);
   }
-  if (u_type == 10) {                                                             // Magnet II
+  if (t == 10) {                                                             // Magnet II
     vec2 c1 = c - vec2(1.0, 0.0);
     vec2 c2 = c - vec2(2.0, 0.0);
     vec2 c12 = cmul(c1, c2);
@@ -98,11 +119,11 @@ vec2 escapeStep(vec2 z, vec2 c) {
     vec2 q = cdiv(num, den);
     return cmul(q, q);
   }
-  if (u_type == 1) z = abs(z);           // Burning Ship
-  else if (u_type == 2) z.y = -z.y;      // Tricorn (conjugate)
+  if (t == 1) z = abs(z);           // Burning Ship
+  else if (t == 2) z.y = -z.y;      // Tricorn (conjugate)
   z = (u_power == 2.0) ? vec2(z.x * z.x - z.y * z.y, 2.0 * z.x * z.y) : cpow(z, u_power);
-  if (u_type == 4) z.x = abs(z.x);       // Celtic: |Re(zᵖ)|
-  else if (u_type == 5) z = abs(z);      // Buffalo: |Re(zᵖ)| + i|Im(zᵖ)|
+  if (t == 4) z.x = abs(z.x);       // Celtic: |Re(zᵖ)|
+  else if (t == 5) z = abs(z);      // Buffalo: |Re(zᵖ)| + i|Im(zᵖ)|
   return z + c;
 }
 
@@ -114,11 +135,216 @@ mat2 g_jac = mat2(1.0);
 // Derivative of one step w.r.t. the parameter, using z before the step: der' = f'(z) der + s,
 // with s = ∂f/∂c (scaled, 0 for Julia sets). Exact for holomorphic maps; for the abs() variants
 // the holomorphic formula is a good-looking approximation.
-vec2 derStep(vec2 z, vec2 c, vec2 der, vec2 derPrev, vec2 s) {
-  if (u_type == 7) return 2.0 * cmul(z, der) + cmul(u_phoenixP, derPrev) + s;  // Phoenix: + p·z₋₁
-  if (u_type == 8) return cmul(cmul(c, vec2(1.0, 0.0) - 2.0 * z), der) + cmul(s, cmul(z, vec2(1.0, 0.0) - z));
-  if (u_power == 2.0 || u_type >= 6) return 2.0 * cmul(z, der) + s;
+vec2 derStep(vec2 z, vec2 c, vec2 der, vec2 derPrev, vec2 s, int t) {
+  if (t == 7) return 2.0 * cmul(z, der) + cmul(u_phoenixP, derPrev) + s;  // Phoenix: + p·z₋₁
+  if (t == 8) return cmul(cmul(c, vec2(1.0, 0.0) - 2.0 * z), der) + cmul(s, cmul(z, vec2(1.0, 0.0) - z));
+  if (t == 13) {
+    // Vortex: w = z·e^{iτ|z|}, so dw = e^{iτ|z|} (dz + iτ z d|z|) with d|z| = (z·dz)/|z|; then
+    // the step is w^p + c. Not holomorphic: this is the derivative along der's direction.
+    float r = length(z);
+    float a = u_twist * r;
+    vec2 e = vec2(cos(a), sin(a));
+    vec2 w = cmul(z, e);
+    vec2 dz = der + (r > 0.0 ? u_twist * dot(z, der) / r * vec2(-z.y, z.x) : vec2(0.0));
+    vec2 pw = (u_power == 2.0) ? 2.0 * w : u_power * cpow(w, u_power - 1.0);
+    return cmul(pw, cmul(e, dz)) + s;
+  }
+  if (u_power == 2.0 || (t >= 6 && t <= 10)) return 2.0 * cmul(z, der) + s;
   return u_power * cmul(cpow(z, u_power - 1.0), der) + s;
+}
+
+// --- perturbation -----------------------------------------------------------------------
+
+// |c + d| − |c| without cancellation (c = reference value, d = small offset).
+float diffabs(float c, float d) {
+  float cd = c + d;
+  if (c >= 0.0) return cd >= 0.0 ? d : -(2.0 * c + d);
+  return cd > 0.0 ? 2.0 * c + d : -d;
+}
+
+// (W + w)^n − W^n for an integer n ≥ 2, with no cancellation:
+// w · Σ_{k=1..n} C(n,k) W^(n−k) w^(k−1), by Horner in w.
+vec2 powDelta(vec2 W, vec2 w, int n) {
+  vec2 acc = vec2(1.0, 0.0);
+  vec2 wk = W;
+  float binom = float(n);
+  for (int k = 7; k >= 1; k--) {
+    if (k >= n) continue;
+    acc = cmul(acc, w) + binom * wk;
+    wk = cmul(wk, W);
+    binom = binom * float(k) / float(n - k + 1);
+  }
+  return cmul(acc, w);
+}
+
+// One perturbed step of type t: reference Z (before the step), pixel offset dz → new offset.
+// C is the reference's c (Lambda needs it), dc the pixel's offset from it. abs() folds are
+// exact through diffabs, the conjugate is linear: only the polynomial part needs powDelta.
+vec2 perturbStep(vec2 Z, vec2 dz, vec2 C, vec2 dc, int t) {
+  if (t == 8) {  // Lambda: c z (1 − z)
+    vec2 zf = Z + dz;
+    return cmul(C, cmul(dz, vec2(1.0, 0.0) - 2.0 * Z - dz)) + cmul(dc, cmul(zf, vec2(1.0, 0.0) - zf));
+  }
+  int n = t == 6 ? 2 : int(u_power + 0.5);
+  vec2 W = Z;
+  vec2 w = dz;
+  if (t == 1) {                      // Burning Ship: |x| + i|y|
+    W = abs(Z);
+    w = vec2(diffabs(Z.x, dz.x), diffabs(Z.y, dz.y));
+  } else if (t == 2) {               // Tricorn: conjugate
+    W.y = -W.y;
+    w.y = -w.y;
+  } else if (t == 6) {               // Perpendicular: (|x| + iy)², conjugated
+    W.x = abs(Z.x);
+    w.x = diffabs(Z.x, dz.x);
+  }
+  vec2 q = powDelta(W, w, n);
+  if (t == 4 || t == 5) {
+    vec2 P = W;
+    for (int k = 1; k < 8; k++) if (k < n) P = cmul(P, W);
+    q.x = diffabs(P.x, q.x);           // Celtic: |Re|
+    if (t == 5) q.y = diffabs(P.y, q.y);  // Buffalo: |Re| + i|Im|
+  } else if (t == 6) {
+    q.y = -q.y;
+  }
+  return q + dc;
+}
+
+// --- double-float arithmetic (value = hi + lo); complex numbers as vec4(re.hi, re.lo, im.hi, im.lo)
+
+// Every rounding-error term must survive the compiler: some drivers apply fast-math rewrites
+// such as (a + b) − a → b, which zero them. bar() passes a value through an XOR with u_zero
+// (0, unknown at compile time): an integer step the compiler cannot see through, so no
+// expression is reassociated across it. (Multiplying by a uniform 1.0 was not enough.)
+float bar(float x) { return uintBitsToFloat(floatBitsToUint(x) ^ u_zero); }
+vec2 twoSum(float a, float b) {
+  float s = bar(a + b);
+  float bb = bar(s - a);
+  return vec2(s, bar(a - bar(s - bb)) + bar(b - bb));
+}
+vec2 quickTwoSum(float a, float b) {
+  float s = bar(a + b);
+  return vec2(s, bar(b - bar(s - a)));
+}
+vec2 splitF(float a) {
+  float t = bar(4097.0 * a);
+  float hi = bar(t - bar(t - a));
+  return vec2(hi, bar(a - hi));
+}
+vec2 twoProd(float a, float b) {
+  float p = bar(a * b);
+  vec2 A = splitF(a);
+  vec2 B = splitF(b);
+  return vec2(p, bar(bar(bar(bar(A.x * B.x) - p) + bar(A.x * B.y) + bar(A.y * B.x)) + bar(A.y * B.y)));
+}
+vec2 dfAdd(vec2 a, vec2 b) {
+  vec2 s = twoSum(a.x, b.x);
+  return quickTwoSum(s.x, bar(s.y + bar(a.y + b.y)));
+}
+vec2 dfMul(vec2 a, vec2 b) {
+  vec2 p = twoProd(a.x, b.x);
+  return quickTwoSum(p.x, bar(p.y + bar(bar(a.x * b.y) + bar(a.y * b.x))));
+}
+vec2 dfMulF(vec2 a, float b) {
+  vec2 p = twoProd(a.x, b);
+  return quickTwoSum(p.x, bar(p.y + bar(a.y * b)));
+}
+vec2 dfDiv(vec2 a, vec2 b) {
+  float q1 = bar(a.x / b.x);
+  vec2 r = dfAdd(a, -dfMul(b, vec2(q1, 0.0)));
+  float q2 = bar(r.x / b.x);
+  r = dfAdd(r, -dfMul(b, vec2(q2, 0.0)));
+  float q3 = bar(r.x / b.x);
+  return dfAdd(quickTwoSum(q1, q2), vec2(q3, 0.0));
+}
+vec2 dfSqrt(vec2 a) {
+  if (a.x <= 0.0) return vec2(0.0);
+  float x = sqrt(a.x);
+  vec2 r = dfAdd(a, -twoProd(x, x));
+  return quickTwoSum(x, r.x / (2.0 * x));
+}
+vec2 dfAbs(vec2 a) { return a.x < 0.0 ? -a : a; }
+
+vec4 cAddD(vec4 a, vec4 b) { return vec4(dfAdd(a.xy, b.xy), dfAdd(a.zw, b.zw)); }
+vec4 cMulD(vec4 a, vec4 b) {
+  return vec4(dfAdd(dfMul(a.xy, b.xy), -dfMul(a.zw, b.zw)), dfAdd(dfMul(a.xy, b.zw), dfMul(a.zw, b.xy)));
+}
+vec4 cScaleD(vec4 a, float k) { return vec4(dfMulF(a.xy, k), dfMulF(a.zw, k)); }
+vec4 cDivD(vec4 a, vec4 b) {
+  vec2 den = dfAdd(dfMul(b.xy, b.xy), dfMul(b.zw, b.zw));
+  vec4 num = cMulD(a, vec4(b.xy, -b.zw));
+  return vec4(dfDiv(num.xy, den), dfDiv(num.zw, den));
+}
+vec4 cPowiD(vec4 z, int n) {
+  vec4 r = z;
+  for (int k = 1; k < 8; k++) if (k < n) r = cMulD(r, z);
+  return r;
+}
+vec4 cD(vec2 z) { return vec4(z.x, 0.0, z.y, 0.0); }
+vec2 cF(vec4 z) { return vec2(z.x + z.y, z.z + z.w); }
+
+// cos and sin of a double-float angle, as vec4(cos, sin): reduced by quarter turns, then
+// Taylor series with exact divisions (float coefficients like 1/6 would cost precision).
+vec4 dfCosSin(vec2 a) {
+  const vec2 HALF_PI = vec2(1.5707963705062866, -4.371139000186241e-8);
+  float q = floor(a.x / HALF_PI.x + 0.5);
+  vec2 r = dfAdd(a, -dfMulF(HALF_PI, q));
+  vec2 r2 = dfMul(r, r);
+  vec2 sn = r;
+  vec2 cs = vec2(1.0, 0.0);
+  vec2 ts = r;
+  vec2 tc = vec2(1.0, 0.0);
+  for (int k = 1; k <= 7; k++) {
+    float fk = float(2 * k);
+    ts = dfDiv(-dfMul(ts, r2), vec2(fk * (fk + 1.0), 0.0));
+    tc = dfDiv(-dfMul(tc, r2), vec2((fk - 1.0) * fk, 0.0));
+    sn = dfAdd(sn, ts);
+    cs = dfAdd(cs, tc);
+  }
+  int quarter = int(mod(q, 4.0));
+  if (quarter == 1) return vec4(-sn, cs);
+  if (quarter == 2) return vec4(-cs, -sn);
+  if (quarter == 3) return vec4(sn, -cs);
+  return vec4(cs, sn);
+}
+
+// escapeStep in double-float (Phoenix's z₋₁ term is added by the caller).
+vec4 escapeStepD(vec4 z, vec4 c, int t) {
+  int n = int(u_power + 0.5);
+  if (t == 13) {                     // Vortex
+    vec2 r = dfSqrt(dfAdd(dfMul(z.xy, z.xy), dfMul(z.zw, z.zw)));
+    z = cMulD(z, dfCosSin(dfMulF(r, u_twist)));
+    return cAddD(cPowiD(z, n), c);
+  }
+  if (t == 7) return cAddD(cMulD(z, z), c);
+  if (t == 8) return cMulD(c, cMulD(z, vec4(dfAdd(vec2(1.0, 0.0), -z.xy), -z.zw)));
+  if (t == 9 || t == 10) {
+    vec4 one = vec4(1.0, 0.0, 0.0, 0.0);
+    vec4 c1 = cAddD(c, -one);
+    vec4 c2 = cAddD(c, vec4(-2.0, 0.0, 0.0, 0.0));
+    vec4 q;
+    if (t == 9) {
+      q = cDivD(cAddD(cMulD(z, z), c1), cAddD(cScaleD(z, 2.0), c2));
+    } else {
+      vec4 c12 = cMulD(c1, c2);
+      vec4 z2 = cMulD(z, z);
+      vec4 num = cAddD(cAddD(cMulD(z2, z), cScaleD(cMulD(c1, z), 3.0)), c12);
+      vec4 den = cAddD(cAddD(cAddD(cScaleD(z2, 3.0), cScaleD(cMulD(c2, z), 3.0)), c12), one);
+      q = cDivD(num, den);
+    }
+    return cMulD(q, q);
+  }
+  if (t == 6) {                      // Perpendicular
+    vec4 w = vec4(dfAbs(z.xy), z.zw);
+    w = cMulD(w, w);
+    return cAddD(vec4(w.xy, -w.zw), c);
+  }
+  if (t == 1) z = vec4(dfAbs(z.xy), dfAbs(z.zw));
+  else if (t == 2) z.zw = -z.zw;
+  z = cPowiD(z, n);
+  if (t == 4) z.xy = dfAbs(z.xy);
+  else if (t == 5) z = vec4(dfAbs(z.xy), dfAbs(z.zw));
+  return cAddD(z, c);
 }
 
 vec2 refZ(int m) {
@@ -155,8 +381,10 @@ vec3 shade(vec3 col, vec2 z, vec2 der, float derLog) {
 // which stays accurate at any zoom and is what perturbation iterates on.
 vec3 shadeEscape(vec2 p, vec2 d) {
   vec2 jc = u_juliaC;
+  // Double-float pixel position (centre hi + lo + offset).
+  vec4 pD = vec4(dfAdd(vec2(u_center.x, u_centerLo.x), vec2(d.x, 0.0)), dfAdd(vec2(u_center.y, u_centerLo.y), vec2(d.y, 0.0)));
   // Burning Ship and Buffalo are conventionally drawn with the imaginary axis flipped (upright).
-  if (u_type == 1 || u_type == 5) { p.y = -p.y; jc.y = -jc.y; }
+  if (u_type == 1 || u_type == 5) { p.y = -p.y; jc.y = -jc.y; d.y = -d.y; pD.zw = -pD.zw; }
   // Lambda's critical point is 1/2, everyone else's is 0.
   vec2 z = u_julia ? p : (u_type == 8 ? vec2(0.5, 0.0) : vec2(0.0));
   vec2 zPrev = vec2(0.0);  // Phoenix
@@ -186,23 +414,30 @@ vec3 shadeEscape(vec2 p, vec2 d) {
   vec2 derPrev = vec2(0.0);  // Phoenix
   float derLog = 0.0;
 
-  // Perturbation: z = Z_m + dz, with dz' = (2 Z_m + dz) dz + dc. When z gets smaller than
-  // dz (or the reference runs out) we rebase onto the critical orbit, which starts at 0:
-  // dz = z, m = 0 (Zhuoran's method, no glitches).
+  // Perturbation: z = Z_m + dz, with dz' = f(Z_m + dz) − f(Z_m) + dc (perturbStep). When z
+  // gets closer to the critical point than dz (or the reference runs out) we rebase onto the
+  // critical orbit: dz = z − critical point, m = 0 (Zhuoran's method, no glitches). Hybrid
+  // rebases onto the critical orbit of the phase of the next step.
   vec2 dz = u_julia ? d : vec2(0.0);
   vec2 dc = u_julia ? vec2(0.0) : d;
+  vec2 C = u_julia ? jc : vec2(u_center.x, u_type == 1 || u_type == 5 ? -u_center.y : u_center.y);
+  vec2 crit = u_type == 8 ? vec2(0.5, 0.0) : vec2(0.0);
   int base = 0;          // start of the orbit in use inside the texture
   int len = u_refLen;    // its length
   int m = 0;
-  vec2 Z = refZ(0);      // 0 for Mandelbrot, the view centre for Julia
-  // An orbit that escapes at once cannot be perturbed (Julia: centre outside the set, or c
-  // beyond the bailout). z and c above already hold the plain float32 start values for that.
-  bool deep = u_deep && u_refLen >= 2 && u_critLen >= 2;
+  vec2 Z = refZ(0);      // critical point for Mandelbrot-like sets, the view centre for Julia
+  // The renderer leaves u_deep off when an orbit escapes at once (Julia: centre outside the
+  // set, or c beyond the bailout): z and c above hold the plain float32 start values for that.
+  bool deep = u_deep;
+  // Double-float state (the plain z above stays the rounded value, for colouring and bailout).
+  vec4 zD = u_julia ? pD : cD(z);
+  vec4 cDf = u_julia ? cD(jc) : pD;
+  vec4 zPrevD = vec4(0.0);
 
   for (int i = 0; i < MAX_ITER_CAP; i++) {
     if (i >= u_maxIter) break;
     if (shade3d) {
-      vec2 derNext = derStep(z, c, der, derPrev, dfdc);
+      vec2 derNext = derStep(z, c, der, derPrev, dfdc, stepType(i));
       derPrev = der;
       der = derNext;
       // Rescale to ~1 before it can overflow (one step can grow it by bail^power).
@@ -215,23 +450,31 @@ vec3 shadeEscape(vec2 p, vec2 d) {
       }
     }
     if (deep) {
-      dz = cmul(2.0 * Z + dz, dz) + dc;
+      dz = perturbStep(Z, dz, C, dc, stepType(i));
       m++;
       Z = refZ(base + m);
       z = Z + dz;
-      if (dot(z, z) < dot(dz, dz) || m >= len - 1) {
-        dz = z;
-        base = u_critStart;
-        len = u_critLen;
+      vec2 e = z - crit;
+      if (dot(e, e) < dot(dz, dz) || m >= len - 1) {
+        int k = u_type == 12 ? (i + 1) % u_hybridLen : 0;
+        dz = e;
+        base = u_critStart[k];
+        len = u_critLen[k];
         m = 0;
-        Z = vec2(0.0);
+        Z = crit;
       }
+    } else if (u_df) {
+      vec4 zNext = escapeStepD(zD, cDf, stepType(i));
+      if (u_type == 7) zNext = cAddD(zNext, cMulD(cD(u_phoenixP), zPrevD));
+      zPrevD = zD;
+      zD = zNext;
+      z = cF(zD);
     } else if (u_type == 7) {
       vec2 zNext = cmul(z, z) + c + cmul(u_phoenixP, zPrev);
       zPrev = z;
       z = zNext;
     } else {
-      z = escapeStep(z, c);
+      z = escapeStep(z, c, stepType(i));
     }
     n = i + 1;
     if (u_colorMode == 1) {
@@ -294,16 +537,34 @@ vec3 shadeEscape(vec2 p, vec2 d) {
 
 // Newton's (or Halley's, u_type 11) method on z^d - 1; with u_julia it becomes a Nova
 // fractal (+c every step).
-vec3 shadeNewton(vec2 p) {
+vec3 shadeNewton(vec2 p, vec2 pd) {
   bool halley = u_type == 11;
   float d = max(floor(u_power + 0.5), 2.0);
   vec2 z = p;
   float stepLen = 1.0;
   int n = 0;
   bool converged = false;
+  vec4 zD = vec4(dfAdd(vec2(u_center.x, u_centerLo.x), vec2(pd.x, 0.0)), dfAdd(vec2(u_center.y, u_centerLo.y), vec2(pd.y, 0.0)));
 
   for (int i = 0; i < MAX_ITER_CAP; i++) {
     if (i >= u_maxIter) break;
+    if (u_df) {
+      vec4 zd1 = cPowiD(zD, int(d) - 1);
+      vec4 f = cAddD(cMulD(zd1, zD), vec4(-1.0, 0.0, 0.0, 0.0));
+      vec4 df = cScaleD(zd1, d);
+      vec4 stepN = cDivD(f, df);
+      if (halley) {
+        vec4 ddf = cScaleD(cDivD(df, zD), d - 1.0);
+        stepN = cDivD(f, cAddD(df, -cScaleD(cMulD(stepN, ddf), 0.5)));
+      }
+      vec4 dzD = cAddD(cScaleD(stepN, u_relax), -cD(u_julia ? u_juliaC : vec2(0.0)));
+      zD = cAddD(zD, -dzD);
+      z = cF(zD);
+      n = i + 1;
+      stepLen = length(cF(dzD));
+      if (stepLen < NEWTON_TOL) { converged = true; break; }
+      continue;
+    }
     vec2 zd1 = cpow(z, d - 1.0);
     vec2 f = cmul(zd1, z) - vec2(1.0, 0.0);
     vec2 df = d * zd1;
@@ -360,7 +621,7 @@ void main() {
       // Burning Ship and Buffalo flip y inside shadeEscape.
       g_jac = (u_type == 1 || u_type == 5) ? mat2(1.0, 0.0, 0.0, -1.0) * jac : jac;
       vec2 p = u_center + d;
-      col += (u_type == 3 || u_type == 11) ? shadeNewton(p) : shadeEscape(p, d);
+      col += (u_type == 3 || u_type == 11) ? shadeNewton(p, d) : shadeEscape(p, d);
     }
   }
 

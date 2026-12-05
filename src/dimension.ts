@@ -111,6 +111,7 @@ export function boxCountPolyline(points: Float32Array, segmentLength: number): B
       const y0 = points[2 * i + 1] * side;
       const dx = points[2 * i + 2] * side - x0;
       const dy = points[2 * i + 3] * side - y0;
+      if (Number.isNaN(dx) || Number.isNaN(dy)) continue; // break in a branching path
       for (let j = 0; j <= perSeg; j++) {
         const ix = Math.min(side - 1, Math.max(0, Math.floor(x0 + (dx * j) / perSeg)));
         const iy = Math.min(side - 1, Math.max(0, Math.floor(y0 + (dy * j) / perSeg)));

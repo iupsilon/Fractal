@@ -1,7 +1,8 @@
 /**
  * L-system curves: rewriting rules expanded into a turtle path, normalised into the unit
  * square (centre 0.5, 0.5). Expansion is depth-first with an explicit stack, so the full
- * rewritten string is never built in memory.
+ * rewritten string is never built in memory. '[' and ']' save and restore the turtle
+ * (branching plants): the path then has breaks, stored as a NaN point.
  */
 
 export interface CurveDef {
@@ -13,8 +14,10 @@ export interface CurveDef {
   draw: string;
   maxDepth: number;
   defaultDepth: number;
-  /** Similarity (Hausdorff) dimension of the limit curve. */
-  dimension: number;
+  /** Similarity (Hausdorff) dimension of the limit curve, when known exactly. */
+  dimension?: number;
+  /** Initial heading in degrees (0 = right, 90 = up: plants grow upwards). */
+  heading?: number;
   /** How the dimension is obtained, shown in the dimension panel. */
   dimensionNote: string;
 }
@@ -122,6 +125,58 @@ export const CURVE_DEFS: Record<string, CurveDef> = {
     dimension: LOG(8) / LOG(4),
     dimensionNote: '8 copie in scala 1/4: log 8 / log 4 = 1.5',
   },
+  // --- Plants (Prusinkiewicz & Lindenmayer, The Algorithmic Beauty of Plants) ---------
+  'Pianta': {
+    axiom: 'X',
+    rules: { X: 'F+[[X]-X]-F[-FX]+X', F: 'FF' },
+    angle: 25,
+    draw: 'F',
+    heading: 75,
+    maxDepth: 8,
+    defaultDepth: 6,
+    dimensionNote: 'Pianta ramificata: non è esattamente autosimile, quindi non c’è un valore teorico.',
+  },
+  'Albero binario': {
+    axiom: 'X',
+    rules: { X: 'F[+X][-X]FX', F: 'FF' },
+    angle: 25.7,
+    draw: 'F',
+    heading: 90,
+    maxDepth: 10,
+    defaultDepth: 7,
+    dimensionNote: 'Ogni ramo si biforca e prosegue: la chioma si infittisce a ogni livello.',
+  },
+  'Cespuglio': {
+    axiom: 'F',
+    rules: { F: 'FF+[+F-F-F]-[-F+F+F]' },
+    angle: 22.5,
+    draw: 'F',
+    heading: 90,
+    maxDepth: 5,
+    defaultDepth: 4,
+    dimensionNote: 'Cespuglio di Lindenmayer: rami che piegano a destra e a sinistra.',
+  },
+  'Erba': {
+    axiom: 'F',
+    rules: { F: 'F[+F]F[-F]F' },
+    angle: 25.7,
+    draw: 'F',
+    heading: 90,
+    maxDepth: 7,
+    defaultDepth: 5,
+    dimension: LOG(5) / LOG(3),
+    dimensionNote: 'Ogni segmento diventa 5 segmenti in scala 1/3: log 5 / log 3 ≈ 1.465',
+  },
+  'Alga': {
+    axiom: 'F',
+    rules: { F: 'F[+F]F[-F][F]' },
+    angle: 20,
+    draw: 'F',
+    heading: 90,
+    maxDepth: 7,
+    defaultDepth: 5,
+    dimensionNote: '5 copie in scala 1/2 che si sovrappongono (log 5 / log 2 > 2): la chioma riempie zone del piano, D ≤ 2.',
+  },
 };
 
 export const DEFAULT_CURVE = 'Hilbert';
@@ -131,6 +186,10 @@ export const MAX_SEGMENTS = 2_000_000;
 
 /** Exact number of segments at a depth, by counting symbols through the rules. */
 export function segmentCount(def: CurveDef, depth: number): number {
+  return symbolCounts(def, depth).segs;
+}
+
+function symbolCounts(def: CurveDef, depth: number): { segs: number; pops: number } {
   let counts = new Map<string, number>();
   for (const ch of def.axiom) counts.set(ch, (counts.get(ch) ?? 0) + 1);
   for (let d = 0; d < depth; d++) {
@@ -143,19 +202,29 @@ export function segmentCount(def: CurveDef, depth: number): number {
   }
   let segs = 0;
   for (const ch of def.draw) segs += counts.get(ch) ?? 0;
-  return segs;
+  return { segs, pops: counts.get(']') ?? 0 };
 }
 
 /** Deepest depth not above `wanted` whose segment count stays within MAX_SEGMENTS. */
 export function clampDepth(def: CurveDef, wanted: number): number {
   let d = Math.max(0, Math.min(wanted, def.maxDepth));
-  while (d > 0 && segmentCount(def, d) > MAX_SEGMENTS) d--;
+  // Branch breaks take two path entries each: count them against the budget too.
+  const cost = (depth: number) => {
+    const { segs, pops } = symbolCounts(def, depth);
+    return segs + 2 * pops;
+  };
+  while (d > 0 && cost(d) > MAX_SEGMENTS) d--;
   return d;
 }
 
 export interface CurvePath {
-  /** x,y pairs in the unit square; points.length / 2 - 1 segments. */
+  /** x,y pairs in the unit square; points.length / 2 - 1 segments. A NaN point is a break. */
   points: Float32Array;
+  /** Branching depth of each point (plants), for colour and thickness; absent for curves. */
+  levels?: Uint8Array;
+  maxLevel: number;
+  /** Segments actually drawn (`segments` also counts the jumps at branch breaks). */
+  drawn: number;
   segments: number;
   /** Length of one segment in normalised units. */
   segmentLength: number;
@@ -168,12 +237,19 @@ export function buildCurve(name: string, depth: number): CurvePath {
   const key = `${name}@${depth}`;
   if (cache?.key === key) return cache.path;
 
-  const segs = segmentCount(def, depth);
-  const raw = new Float64Array((segs + 1) * 2);
+  const { segs, pops } = symbolCounts(def, depth);
+  // Every ']' adds a break (NaN) and the restored position.
+  const size = segs + 1 + 2 * pops;
+  const raw = new Float64Array(size * 2);
+  const branching = pops > 0;
+  const lv = branching ? new Uint8Array(size) : undefined;
   const turn = (def.angle * Math.PI) / 180;
   let x = 0;
   let y = 0;
-  let a = 0;
+  let a = ((def.heading ?? 0) * Math.PI) / 180;
+  let level = 0;
+  let maxLevel = 0;
+  const saved: [number, number, number][] = [];
   let n = 1; // raw[0..1] = origin
 
   const stack: { s: string; i: number; d: number }[] = [{ s: def.axiom, i: 0, d: depth }];
@@ -192,6 +268,23 @@ export function buildCurve(name: string, depth: number): CurvePath {
       y += Math.sin(a);
       raw[2 * n] = x;
       raw[2 * n + 1] = y;
+      if (lv) lv[n] = level;
+      n++;
+    } else if (ch === '[') {
+      saved.push([x, y, a]);
+      level = Math.min(255, level + 1);
+      maxLevel = Math.max(maxLevel, level);
+    } else if (ch === ']') {
+      const s = saved.pop();
+      if (!s) continue;
+      [x, y, a] = s;
+      level = Math.max(0, level - 1);
+      raw[2 * n] = NaN;
+      raw[2 * n + 1] = NaN;
+      n++;
+      raw[2 * n] = x;
+      raw[2 * n + 1] = y;
+      if (lv) lv[n] = level;
       n++;
     } else if (ch === '+') {
       a += turn;
@@ -206,6 +299,7 @@ export function buildCurve(name: string, depth: number): CurvePath {
   let maxX = -Infinity;
   let maxY = -Infinity;
   for (let i = 0; i < n; i++) {
+    if (Number.isNaN(raw[2 * i])) continue;
     minX = Math.min(minX, raw[2 * i]);
     maxX = Math.max(maxX, raw[2 * i]);
     minY = Math.min(minY, raw[2 * i + 1]);
@@ -220,7 +314,7 @@ export function buildCurve(name: string, depth: number): CurvePath {
     points[2 * i + 1] = raw[2 * i + 1] * k + oy;
   }
 
-  const path: CurvePath = { points, segments: n - 1, segmentLength: k };
+  const path: CurvePath = { points, levels: lv?.subarray(0, n), maxLevel, drawn: segs, segments: n - 1, segmentLength: k };
   cache = { key, path };
   return path;
 }

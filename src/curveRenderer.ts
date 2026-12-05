@@ -53,6 +53,11 @@ export function drawCurveSegments(
   const width = Math.max(path.segmentLength * p.lineWidth, 1 / k);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
+  if (path.levels) {
+    drawBranches(ctx, path, p, colorShift, from, to, width, 1 / k);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    return;
+  }
 
   for (let s = from; s < to; ) {
     const e = Math.min(to, s - (s % chunk) + chunk);
@@ -74,6 +79,53 @@ export function drawCurveSegments(
     s = e;
   }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
+}
+
+/**
+ * Branching paths (plants): one stroke per run of segments at the same branching level, coloured
+ * by level (trunk → twigs) and thinner towards the tips; NaN points are pen-up breaks.
+ */
+function drawBranches(
+  ctx: CanvasRenderingContext2D,
+  path: CurvePath,
+  p: Params,
+  colorShift: number,
+  from: number,
+  to: number,
+  width: number,
+  minWidth: number,
+): void {
+  const pts = path.points;
+  const lv = path.levels!;
+  const maxLevel = Math.max(1, path.maxLevel);
+  let i = from;
+  while (i < to) {
+    // Skip breaks and find a run [i, j] of connected points on one level.
+    if (Number.isNaN(pts[2 * i]) || Number.isNaN(pts[2 * i + 2])) {
+      i++;
+      continue;
+    }
+    const level = lv[i + 1];
+    let j = i + 1;
+    while (j < to && !Number.isNaN(pts[2 * j + 2]) && lv[j + 1] === level) j++;
+    ctx.beginPath();
+    ctx.moveTo(pts[2 * i], pts[2 * i + 1]);
+    for (let q = i + 1; q <= j; q++) ctx.lineTo(pts[2 * q], pts[2 * q + 1]);
+    const f = level / maxLevel;
+    const color = paletteCss(p, f * p.colorFreq + p.colorOffset + colorShift);
+    const lw = Math.max(width * (1 + 3 * (1 - f) ** 2), minWidth);
+    if (p.glow) {
+      ctx.globalAlpha = 0.22;
+      ctx.lineWidth = lw * 3.2;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    ctx.lineWidth = lw;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+    i = j;
+  }
 }
 
 /** Progressive drawing of a curve: either animated over `buildSeconds`, or as fast as a frame allows. */
