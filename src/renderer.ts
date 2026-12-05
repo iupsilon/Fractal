@@ -140,12 +140,16 @@ export class Renderer {
     const ddPower = needsDDPower(p);
     // Non-integer power on the real axis: keep the reference there (pixels are mirrored onto it).
     const onAxis = mirrorable(p) && p.centerY === 0 && p.centerYLo === 0;
+    const lambdaC = !p.julia && (p.type === FRACTAL_TYPES['Lambda (logistica)'] || (p.type === FRACTAL_TYPES['Ibrido alternato'] && hybridSequence(p.hybrid).includes(FRACTAL_TYPES['Lambda (logistica)'])));
     const fits = (r: CachedRef) => {
       if (r.family !== family || r.ext !== ext || r.bits < bits - 32) return false;
       if (ddPower && !r.ddPower) return false;
-      if (r.iter < iter && r.len === r.iter + 1) return false;
+      // Too few iterations if any orbit (main or critical) was cut rather than escaped.
+      if (r.iter < iter && [r.len, ...r.crit.map((o) => o.len)].some((n) => n === r.iter + 1)) return false;
       if (onAxis && r.y !== 0n) return false;
       const [dx, dy] = refOffset(p, r);
+      // Lambda's step uses c, which the shader takes from the view centre: the reference must sit there.
+      if (lambdaC && (dx !== 0 || dy !== 0)) return false;
       return Math.hypot(dx, dy) <= 3 * p.scale;
     };
     let i = this.refs.findIndex(fits);

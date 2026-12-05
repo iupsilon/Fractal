@@ -486,10 +486,11 @@ function orbitB(z0: CB, c: CB, bits: number, maxIter: number, bail2: number, typ
   const out = new Float32Array((maxIter + 1) * REF_STRIDE);
   let k = 0;
   for (; k <= maxIter; k++) {
-    // Top bits as doubles: enough for the bailout, and for the mantissas of all but tiny values.
+    // Top bits as doubles: enough for the bailout, and for the mantissas of values well above
+    // their absolute resolution (2^-60 ≈ 8.7e-19: at 1e-4 still 1e-14 relative).
     const x = Number(z[0] >> S) * unit;
     const y = Number(z[1] >> S) * unit;
-    if (Math.max(Math.abs(x), Math.abs(y)) > 1e-12) {
+    if (Math.max(Math.abs(x), Math.abs(y)) > 1e-4) {
       putFE(out, k, x, y, 0);
     } else {
       const shift = Math.max(bitLength(absB(z[0])), bitLength(absB(z[1]))) - 60;

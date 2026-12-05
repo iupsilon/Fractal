@@ -61,7 +61,7 @@ export class ZoomVideoJob {
   done = false;
 
   constructor(
-    private readonly renderer: Renderer,
+    readonly renderer: Renderer,
     private readonly params: Params,
     readonly colorShift: number,
     viewW: number,
@@ -192,10 +192,13 @@ export class ZoomVideoJob {
 
   /** Flushes the encoder and returns the WebM file. */
   async finish(): Promise<Blob> {
-    await this.encoder!.flush();
-    if (this.error) throw this.error;
-    this.encoder!.close();
-    return this.writer!.finish();
+    try {
+      await this.encoder!.flush();
+      if (this.error) throw this.error;
+      return this.writer!.finish();
+    } finally {
+      if (this.encoder!.state !== 'closed') this.encoder!.close();
+    }
   }
 
   cancel(): void {

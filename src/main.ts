@@ -1099,7 +1099,8 @@ async function startVideo(p: Params, shift: number): Promise<void> {
   } finally {
     encoding = false;
   }
-  if (exportJob || videoJob) return;
+  // Another export started, or the GPU was reset (new renderer) while the encoder was set up.
+  if (exportJob || videoJob || contextLost || renderer !== job.renderer) return job.cancel();
   videoJob = job;
   toast(`Video di ${seconds} s a ${VIDEO_FPS} fotogrammi/s: ${keys + 1} fotogrammi chiave da calcolare. Esc annulla.`);
 }
