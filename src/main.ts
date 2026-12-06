@@ -7,6 +7,8 @@ import { DensityJob, setDensityWorkerFactory } from './density';
 import { makeDensityJob } from './densityJobs';
 // A separate bundle, inlined so it also works from the single-file build (file://).
 import DensityWorker from './densityWorker?worker&inline';
+import MinibrotWorker from './minibrotWorker?worker&inline';
+import { minibrotCapable, type MinibrotResult } from './minibrot';
 
 setDensityWorkerFactory(() => new DensityWorker());
 import { FLAME_RANDOM, boxCountPoints, ifsDef, ifsShape, samplePoints } from './ifs';
@@ -17,7 +19,8 @@ import { VIDEO_FPS, ZoomVideoJob, videoKeyframes, videoSupported } from './video
 import { GalleryStore, GalleryView, fileName, type SavedImage } from './gallery';
 import { buildGui } from './gui';
 import { canvasToBlob, downloadBlob, makeThumbnail, pixelsToCanvas } from './images';
-import { DEEP_FRAC_MIN_SCALE, DF_MIN_SCALE, effectiveIter, isDeep, isDoubleFloat } from './deep';
+import { DEEP_FRAC_MIN_SCALE, DF_MIN_SCALE, bitsFor, centerFixed, effectiveIter, isDeep, isDoubleFloat, setCenterDecimal } from './deep';
+import { toDecimal } from './fixed';
 import { LYAP_MIN_SCALE, attachInteraction, minScale } from './interaction';
 import {
   COMPLEX,
@@ -31,6 +34,7 @@ import {
   isRootFinding,
   PLACES,
   createDefaultParams,
+  MAX_SCALE,
   defaultView,
   relativeCost,
   restoreParams,
@@ -412,11 +416,73 @@ const ui = buildGui(params, {
     if (!navigator.clipboard) return failed();
     navigator.clipboard.writeText(location.href).then(() => toast('Link alla vista copiato'), failed);
   },
+  findMinibrot: () => findMinibrot(),
   exportPng: () => startExport(liveParams(), currentShift(), canvas.width, canvas.height),
   exportVideo: () => void startVideo(liveParams(), currentShift()),
   resetAll,
   notify: (message) => toast(message),
 });
+
+// --- Minibrot finder --------------------------------------------------------------
+/** Shown scale over the estimated minibrot radius: the whole minibrot with a margin. */
+const MINIBROT_FIT = 2;
+let minibrotWorker: Worker | null = null;
+
+/**
+ * Looks for the minibrot nearest the view centre (minibrot.ts, in a worker) and zooms onto it.
+ * The result is dropped when the view moved meanwhile.
+ */
+function findMinibrot(): void {
+  if (!minibrotCapable(params, COMPLEX, FRACTAL_TYPES.Mandelbrot)) {
+    toast('Il cerca minibrot funziona sul Mandelbrot (non Julia) con esponente intero.');
+    return;
+  }
+  minibrotWorker?.terminate();
+  const bits = bitsFor(params.scale) + 32;
+  const [x, y] = centerFixed(params, bits);
+  const view = viewKey(params);
+  const worker = new MinibrotWorker();
+  minibrotWorker = worker;
+  toast('Cerco il minibrot più vicino al centro…');
+  const done = () => {
+    worker.terminate();
+    if (minibrotWorker === worker) minibrotWorker = null;
+  };
+  worker.onerror = worker.onmessageerror = () => {
+    done();
+    toast('Ricerca del minibrot non riuscita.', 'error');
+  };
+  worker.onmessage = (e: MessageEvent<MinibrotResult>) => {
+    done();
+    const r = e.data;
+    if (viewKey(params) !== view) return toast('La vista è cambiata: ricerca del minibrot annullata.');
+    if (!r.ok) {
+      toast(
+        r.reason === 'period'
+          ? 'Nessun minibrot vicino al centro entro le iterazioni attuali: zooma su un’antenna o un filamento, o alza il dettaglio.'
+          : r.reason === 'far'
+            ? 'Il minibrot trovato è lontano dalla vista: zooma un po’ di più su quello che ti interessa.'
+            : 'Ricerca del minibrot non riuscita.',
+        r.reason === 'error' ? 'error' : 'info',
+      );
+      return;
+    }
+    commit();
+    const scale = Math.min(MAX_SCALE, Math.max(minScale(params), r.size * MINIBROT_FIT));
+    // Digits the new view needs, with a margin (the full fixed point would be ~330 at 1e-300:
+    // the centre also goes into the link and localStorage).
+    const digits = Math.ceil(-Math.log10(scale)) + 20;
+    setCenterDecimal(params, toDecimal(r.x, r.bits, digits), toDecimal(r.y, r.bits, digits));
+    params.scale = scale;
+    ui.refresh();
+    invalidate();
+    toast(`Minibrot di periodo ${r.period.toLocaleString('it-IT')} · Ctrl+Z torna indietro`);
+  };
+  worker.postMessage({ x, y, bits, radius: params.scale, degree: params.power, maxPeriod: effectiveIter(params) });
+}
+
+/** What the minibrot search depends on. */
+const viewKey = (p: Params) => JSON.stringify([p.family, p.type, p.julia, p.power, p.centerX, p.centerXLo, p.centerY, p.centerYLo, p.centerXBig, p.centerYBig, p.scale, p.rotation]);
 
 /** All parameters back to their defaults, as one undoable change. */
 function resetAll(): void {
@@ -521,7 +587,11 @@ window.addEventListener(
   (e) => {
     // Esc works even while a panel control has focus: stopping a heavy render must always be reachable.
     if (e.key === 'Escape') {
-      if (canStop()) stop();
+      if (minibrotWorker) {
+        minibrotWorker.terminate();
+        minibrotWorker = null;
+        toast('Ricerca del minibrot interrotta.');
+      } else if (canStop()) stop();
       else if (gallery.isOpen) gallery.toggle(false);
       else if (dimension.isOpen) dimension.toggle(false);
       return;
@@ -564,6 +634,9 @@ window.addEventListener(
       case 'd':
         showChrome();
         dimension.toggle();
+        break;
+      case 'm':
+        findMinibrot();
         break;
       case 'h': {
         const hide = !document.body.classList.contains('chrome-hidden');

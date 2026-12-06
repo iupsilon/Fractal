@@ -3,6 +3,7 @@ import { CURVE_DEFS, clampDepth, segmentCount } from './curves';
 import { ATTRACTORS, randomAttractor } from './attractors';
 import { BUDDHA, isBuddha } from './buddhabrot';
 import { FLAME_RANDOM, IFS_NAMES } from './ifs';
+import { minibrotCapable } from './minibrot';
 import { COLOR_MODES, HYBRID_LETTERS, hybridSequence, COMPLEX, CURVES, FAMILIES, NATURE, ORBITS, ORBIT_NAMES, FRACTAL_TYPES, MAX_SCALE, MIN_SCALE_DEEP, LYAP_MAX, LYAPUNOV, PHOENIX, PLACES, hasPower, isRootFinding, isTranscendental, lyapSequence, type Params } from './params';
 import { PALETTES, applyPalette, randomPalette } from './palettes';
 
@@ -11,6 +12,8 @@ export interface GuiActions {
   changed(): void;
   /** Type or Julia mode changed: jump to that fractal's default framing. */
   resetView(): void;
+  /** Zooms onto the minibrot nearest the view centre. */
+  findMinibrot(): void;
   /** Copies a link to the current view. */
   copyLink(): void;
   /** Jump to one of PLACES. */
@@ -270,7 +273,7 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
   const powerCtl = tip(
     fFractal.add(p, 'power', 1.5, 8, 0.01).name('Esponente'),
     'Potenza di z nella formula: 2 è il classico, valori più alti danno più simmetrie.',
-  );
+  ).onChange(() => refresh()); // the minibrot finder needs an integer power
   tip(
     fFractal.add(p, 'maxIter', 16, 5000, 1).name('Dettaglio (iterazioni)'),
     'Iterazioni di base. Più alto = bordi più dettagliati, ma rendering più lento.',
@@ -286,6 +289,10 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
   const relaxCtl = tip(
     fFractal.add(p, 'relax', 0.1, 2, 0.01).name('Rilassamento'),
     'Moltiplica il passo di Newton: valori diversi da 1 deformano i bacini.',
+  );
+  const minibrotCtl = tip(
+    fFractal.add({ find: () => actions.findMinibrot() }, 'find').name('Cerca minibrot (M)'),
+    'Trova la copia in miniatura del Mandelbrot più vicina al centro della vista e ci zooma sopra. Funziona a qualsiasi zoom: inquadra un’antenna o un filamento.',
   );
   const placeCtl = tip(
     fFractal.add(nav, 'place', [NO_PLACE, ...Object.keys(PLACES)]).name('Luoghi famosi'),
@@ -486,6 +493,7 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     twistCtl.show(p.type === FRACTAL_TYPES.Gorgo);
     phyCtl.show(p.type === PHOENIX);
     powerCtl.show(hasPower(p.type));
+    minibrotCtl.show(minibrotCapable(p, COMPLEX, FRACTAL_TYPES.Mandelbrot));
     powerCtl.name(newton ? 'Grado polinomio' : 'Esponente').step(newton ? 1 : 0.01);
     bailCtl.show(!newton && !lyap && !isTranscendental(p.type)); // fixed threshold in the shader
     relaxCtl.show(newton);

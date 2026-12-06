@@ -12,9 +12,11 @@ npm run build         # tsc --noEmit + vite build into dist/
 npm run build:single  # one self-contained dist-single/index.html that works from file://
 npm run typecheck     # tsc only
 npm run preview       # serve dist/
+npm test              # vitest run (tests/*.test.ts, node: pure modules only)
+npx vitest run tests/bla.test.ts   # one file
 ```
 
-No test suite and no linter. Verify changes in the browser (`.claude/launch.json` defines the `fractal-dev` server). Opening `index.html` or `dist/index.html` from disk does not work (module scripts are blocked on `file://`); only the `build:single` output does.
+Tests cover the numeric core (fixed, deep, bla, minibrot, histogram, link); no linter. Rendering, GUI and workers are not under test: verify those in the browser (`.claude/launch.json` defines the `fractal-dev` server). Opening `index.html` or `dist/index.html` from disk does not work (module scripts are blocked on `file://`); only the `build:single` output does.
 
 ## Architecture
 
@@ -37,6 +39,7 @@ All per-pixel work happens in one fragment shader; TypeScript holds state, sched
 - `src/export.ts`: high-res export renders tile by tile into a tile-sized target and copies each tile into a 2D canvas (y flipped), so GPU memory stays small and the export can be cancelled. Download happens before the gallery save.
 - `src/video.ts`, `src/webm.ts`: zoom video (complex family). `ZoomVideoJob` renders keyframes at scales s·2^k (k from the starting view down to 0, outermost first) as `ExportJob`s through the pacer, and between two keyframes draws frames by scaling both (outer fills the frame, inner covers the middle); frames go to a WebCodecs `VideoEncoder` (VP9, else VP8) and `WebmWriter` assembles the file at the end (SeekHead, Cues, one Cluster per key frame).
 - `src/histogram.ts`: colour mode 4 (histogram): a job's first tiles (`probeTiles`, `Tile.probe`) render a small probe of the same view with `u_nuOut` (x = log(ν+1)/log(maxIter+1) as 16 bits, escaped flag) through the pacer; the last one (`probeLast`) reads it back and `Renderer.drawProbe` stores the CDF (texture unit 3, cached by `histKey`, which ignores colours and size, with the probe's iterations for `u_histIter`). Probes are per `RenderJob.histFrom` (default its params): exports reuse the view's CDF, video keyframes the starting view's, a breathing Julia its unbreathed centre's; draws pass `histKey(job.histFrom)`. Without a CDF mode 4 colours like smooth. Job consumers must route probe tiles to `drawProbe`; `RenderJob.previewed` skips them.
+- `src/minibrot.ts`, `src/minibrotWorker.ts`: "Cerca minibrot" (M, Mandelbrot with integer power, not Julia): ball-method period within the view radius, Newton for the nucleus in BigInt fixed point, size estimate 1/(β λ^(d/(d−1))); runs in a worker, the result is dropped if the view changed; main sets the centre with `setCenterDecimal` and scale = size × `MINIBROT_FIT`.
 - `src/link.ts`: shareable links, params differing from defaults as JSON in `#p=`; `persist()` keeps the address in sync (`replaceState`), a link in the hash wins over localStorage at load, `hashchange` applies a pasted one. `PLACES` (params.ts) carry their type and options; `goTo` resets the rest.
 - `src/gallery.ts`: `GalleryStore` (IndexedDB, promises resolve on transaction commit; falls back to memory where IndexedDB is denied, e.g. `file://`/`data:` contexts) and `GalleryView` (drawer DOM).
 - `src/gui.ts`: lil-gui panel bound directly to `Params`; `refresh()` toggles per-type visibility. Palette arrays must be mutated in place (`applyPalette`, `restoreParams`) because controllers hold references to them.
