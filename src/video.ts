@@ -140,7 +140,9 @@ export class ZoomVideoJob {
       p.scale = this.params.scale * 2 ** this.k;
       const kw = Math.round(this.width * KEY_OVERSIZE);
       const kh = Math.round(this.height * KEY_OVERSIZE);
-      this.keyJob = new ExportJob(this.renderer, p, this.colorShift, kw, kh, 1);
+      // Histogram colours from the current view for every keyframe: one mapping from counts to
+      // colours, so the blended keyframes match and colours stay put while zooming.
+      this.keyJob = new ExportJob(this.renderer, p, this.colorShift, kw, kh, 1, this.params);
     }
     const used = this.keyJob.step(budget);
     if (this.keyJob.job.done) {

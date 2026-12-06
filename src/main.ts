@@ -38,6 +38,8 @@ import {
 } from './params';
 import { Renderer, type RenderTarget } from './renderer';
 import { GpuPacer, RenderJob, planTiles, tileCost, tileSizeFor } from './scheduler';
+import { histKey, probeTiles } from './histogram';
+import { hashFromParams, paramsFromHash } from './link';
 
 let lastNoAttractor = '';
 const NO_ATTRACTOR = 'Con questi parametri il punto cade in un punto fisso, in un ciclo o fugge: nessun attrattore da disegnare.';
@@ -113,6 +115,9 @@ try {
 } catch {
   /* storage unavailable or corrupt: start from defaults */
 }
+// A shared link wins over the last session.
+const linked = paramsFromHash(location.hash);
+if (linked) restoreParams(params, { ...createDefaultParams(), ...linked });
 
 function persist(): void {
   try {
@@ -120,7 +125,18 @@ function persist(): void {
   } catch {
     /* persistence is best effort */
   }
+  syncHash();
 }
+
+/**
+ * The address always describes the committed view: copying it shares it. replaceState adds no
+ * browser history entry and fires no hashchange.
+ */
+function syncHash(): void {
+  const hash = hashFromParams(params);
+  if (location.hash !== hash) window.history.replaceState(null, '', hash || location.pathname + location.search);
+}
+syncHash();
 
 // Changes are committed to history after a short pause, so a slider drag or a wheel
 // burst becomes one undo step; a new gesture commits immediately.
@@ -144,6 +160,22 @@ function scheduleCommit(): void {
 // Do not lose the last edit when the page is closed within the commit delay.
 window.addEventListener('pagehide', commit);
 document.addEventListener('visibilitychange', () => document.hidden && commit());
+
+/** A link pasted into this tab's address bar (a hash without a link changes nothing). */
+window.addEventListener('hashchange', () => {
+  const p = paramsFromHash(location.hash);
+  if (!p) return;
+  commit();
+  restoreParams(params, { ...createDefaultParams(), ...p });
+  lastAnimation = animationKeys();
+  committed = structuredClone(params);
+  persist();
+  ui.refresh();
+  ui.markCustomPalette();
+  showFamily();
+  resize();
+  invalidate(false);
+});
 
 function undo(): void {
   commit();
@@ -244,7 +276,10 @@ function startViewJob(paused = false): void {
     // While the Julia set breathes every frame is replaced at once: one sample per pixel is enough.
     const passes = breathing() && !animationPaused ? [1] : previewPass && params.samples > 1 ? [1, params.samples] : [params.samples];
     const tiles = planTiles(view.width, view.height, tileSizeFor(params, params.samples), passes);
-    viewJob = new RenderJob(tiles, snapshot, colorShift);
+    // A breathing Julia keeps the colours of its centre constant: one probe, no flicker.
+    const histFrom = breathing() ? structuredClone(params) : snapshot;
+    const probe = probeTiles(histFrom, view.width, view.height, (k) => renderer.hasHistogram(k));
+    viewJob = new RenderJob([...probe, ...tiles], snapshot, colorShift, histFrom);
     offscreenJob = breathing() && !animationPaused;
   }
   previewPass = false;
@@ -347,19 +382,35 @@ const ui = buildGui(params, {
   resetView,
   goTo: (name) => {
     commit();
-    Object.assign(params, PLACES[name], {
-      centerXLo: 0,
-      centerYLo: 0,
-      family: COMPLEX,
-      type: FRACTAL_TYPES.Mandelbrot,
-      julia: false,
-      power: 2,
-      rotation: 0,
-    });
+    Object.assign(
+      params,
+      {
+        centerXLo: 0,
+        centerYLo: 0,
+        centerXBig: '',
+        centerYBig: '',
+        family: COMPLEX,
+        type: FRACTAL_TYPES.Mandelbrot,
+        julia: false,
+        breathe: false,
+        power: 2,
+        rotation: 0,
+        kaleido: 1,
+      },
+      PLACES[name],
+    );
     params.maxIter = Math.max(params.maxIter, 1000);
     ui.refresh();
     showFamily();
     invalidate();
+  },
+  copyLink: () => {
+    commit();
+    persist();
+    const failed = () => toast('Il browser non permette di copiare: usa l’indirizzo nella barra.', 'error');
+    // No clipboard API outside secure contexts (http on a LAN address).
+    if (!navigator.clipboard) return failed();
+    navigator.clipboard.writeText(location.href).then(() => toast('Link alla vista copiato'), failed);
   },
   exportPng: () => startExport(liveParams(), currentShift(), canvas.width, canvas.height),
   exportVideo: () => void startVideo(liveParams(), currentShift()),
@@ -648,14 +699,18 @@ function step(now: number): void {
       for (let t = job.peek(); t && (used === 0 || used + tileCost(t, job.params) <= share); t = job.peek()) {
         job.take();
         used += tileCost(t, job.params);
+        if (t.probe) {
+          renderer.drawProbe(job.histFrom, t, [view.width, view.height]);
+          continue;
+        }
         // First antialiased tile after a one-sample pass: that pass becomes the guide.
-        const previewed = t.samples > 1 && job.tiles[0].samples === 1;
+        const previewed = t.samples > 1 && job.previewed;
         if (previewed && guideJob !== job) {
           renderer.copy(target, guide);
           guideJob = job;
         }
         const g = previewed ? { target: guide, origin: [0, 0] as [number, number] } : undefined;
-        renderer.drawTile(target, job.params, { colorShift: job.colorShift, samples: t.samples, guide: g }, {
+        renderer.drawTile(target, job.params, { colorShift: job.colorShift, samples: t.samples, guide: g, histKey: histKey(job.histFrom) }, {
           res: [view.width, view.height],
           dst: [t.x, t.y, t.w, t.h],
         });

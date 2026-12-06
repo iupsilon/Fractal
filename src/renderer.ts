@@ -2,6 +2,8 @@ import vertSrc from './shaders/fullscreen.vert.glsl?raw';
 import fragSrc from './shaders/fractal.frag.glsl?raw';
 import { MAX_ITER, REF_TEX_WIDTH, centerDelta, effectiveIter, isDeep, isDoubleFloat, isExt, isFractionalPower, mirrorable, needsDDPower, refBits, refOffset, referenceOrbit, type ReferenceOrbits } from './deep';
 import { buildBla } from './bla';
+import { HISTOGRAM, buildCdf, histKey, probeSize, usesHistogram } from './histogram';
+import type { Tile } from './scheduler';
 import { pow2, toDouble } from './fixed';
 
 /** Reference orbits uploaded as a texture, with what they were computed for. */
@@ -45,7 +47,7 @@ function floatTexture(gl: WebGL2RenderingContext, src: Float32Array): WebGLTextu
  * BLA skips iterations: only with a holomorphic-or-folded integer power (non-integer powers
  * have the branch cut) and smooth colouring (orbit traps and stripes need every z).
  */
-const blaApplies = (p: Params) => !isFractionalPower(p) && p.colorMode === COLOR_MODES['Smooth (iterazioni)'];
+const blaApplies = (p: Params) => !isFractionalPower(p) && (p.colorMode === COLOR_MODES['Smooth (iterazioni)'] || p.colorMode === HISTOGRAM);
 
 /** Splits x into a float32 mantissa in [1, 2) and an integer exponent (x = m · 2^e). */
 function floatExp(x: number): [number, number] {
@@ -67,6 +69,10 @@ export interface DrawOptions {
    * samples. `origin` = image position of the guide's pixel (0, 0).
    */
   guide?: { target: RenderTarget; origin: [number, number] };
+  /** Histogram colouring: CDF to use (histogram.ts histKey). Default: the one of the params. */
+  histKey?: string;
+  /** Probe render: escape counts instead of colours (histogram.ts). */
+  nuOut?: boolean;
 }
 
 /** Offscreen colour buffer the fractal is rendered into, tile by tile. */
@@ -115,6 +121,67 @@ export class Renderer {
   }
 
   private readonly emptyRef: WebGLTexture;
+  /**
+   * Histogram CDF textures by histKey, most recent last (tex null: nothing escaped), with the
+   * iterations of their probe: counts are placed on the axis by those, also for other views.
+   */
+  private readonly hists = new Map<string, { tex: WebGLTexture | null; iter: number }>();
+  /** Probe images in progress, by histKey: jobs probing different views interleave tiles. */
+  private readonly probes = new Map<string, RenderTarget>();
+
+  hasHistogram(key: string): boolean {
+    return this.hists.has(key);
+  }
+
+  /**
+   * One probe tile (histogram.ts probeTiles) for an image of `res` with params `p`; the last one
+   * reads the probe back and stores its CDF. Blocks for that last tile only: earlier ones went
+   * through the pacer in earlier batches.
+   */
+  drawProbe(p: Params, t: Tile, res: [number, number]): void {
+    const [pw, ph] = probeSize(res[0], res[1]);
+    const key = histKey(p);
+    // Another job of the same view finished this probe first: its CDF stands (a new target
+    // would miss the tiles drawn before it).
+    if (this.hists.has(key)) return;
+    let target = this.probes.get(key);
+    if (!target) {
+      target = this.createTarget(pw, ph);
+      this.probes.set(key, target);
+    }
+    // A job replaced before finishing leaves its probe behind: keep only a few.
+    while (this.probes.size > 4) {
+      const [k, v] = this.probes.entries().next().value!;
+      this.deleteTarget(v);
+      this.probes.delete(k);
+    }
+    this.drawTile(target, p, { colorShift: 0, samples: 1, nuOut: true }, { res: [pw, ph], dst: [t.x, t.y, t.w, t.h] });
+    if (!t.probeLast) return;
+    // The target's own size: a job of the same view at another aspect may have created it.
+    const cdf = buildCdf(this.read(target, 0, 0, target.width, target.height));
+    this.deleteTarget(target);
+    this.probes.delete(key);
+    const gl = this.gl;
+    let tex: WebGLTexture | null = null;
+    if (cdf) {
+      const data = new Float32Array(cdf.length * 4);
+      cdf.forEach((v, i) => (data[4 * i] = v));
+      // floatTexture binds to the active unit: keep it off unit 0 (reference orbit).
+      gl.activeTexture(gl.TEXTURE3);
+      tex = floatTexture(gl, data);
+      gl.activeTexture(gl.TEXTURE0);
+    }
+    const old = this.hists.get(key);
+    if (old?.tex) gl.deleteTexture(old.tex);
+    this.hists.delete(key);
+    this.hists.set(key, { tex, iter: effectiveIter(p) });
+    // A few views (screen, export, video) at once; older ones are recomputed when needed.
+    while (this.hists.size > 4) {
+      const [k, v] = this.hists.entries().next().value!;
+      if (v.tex) gl.deleteTexture(v.tex);
+      this.hists.delete(k);
+    }
+  }
   /**
    * Reference orbits by key, most recent last. View, export and analysis jobs can run at once
    * with different params: one entry each avoids recomputing an orbit every frame.
@@ -348,6 +415,21 @@ export class Renderer {
     gl.uniform1i(this.u('u_guide'), 2);
     gl.uniform1i(this.u('u_guideOn'), o.guide && o.samples > 1 && !o.classify ? 1 : 0);
     gl.uniform2i(this.u('u_guideOrigin'), o.guide?.origin[0] ?? 0, o.guide?.origin[1] ?? 0);
+    // Unit 3: histogram CDF (or the empty texture).
+    const hk = !o.nuOut && usesHistogram(p) ? o.histKey ?? histKey(p) : '';
+    const hist = hk ? this.hists.get(hk) : undefined;
+    if (hist) {
+      // Most recently used last: the cache evicts from the front.
+      this.hists.delete(hk);
+      this.hists.set(hk, hist);
+    }
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, hist?.tex ?? this.emptyRef);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(this.u('u_hist'), 3);
+    gl.uniform1i(this.u('u_histOn'), hist?.tex ? 1 : 0);
+    gl.uniform1i(this.u('u_histIter'), hist?.iter ?? effectiveIter(p));
+    gl.uniform1i(this.u('u_nuOut'), o.nuOut ? 1 : 0);
     gl.uniform1i(this.u('u_classify'), o.classify ? 1 : 0);
 
     gl.uniform1i(this.u('u_type'), p.type);

@@ -7,6 +7,9 @@ export interface Tile {
   w: number;
   h: number;
   samples: number;
+  /** Histogram probe tile (histogram.ts): drawn with Renderer.drawProbe, in probe pixels. */
+  probe?: boolean;
+  probeLast?: boolean;
 }
 
 /** Newton iterations (complex pow/div with transcendentals) cost several escape-time ones. */
@@ -63,6 +66,8 @@ export class RenderJob {
     readonly tiles: Tile[],
     readonly params: Params,
     readonly colorShift: number,
+    /** Histogram colouring: view whose escape counts set the colours (probe tiles render it). */
+    readonly histFrom: Params = params,
   ) {}
 
   get done(): boolean {
@@ -91,6 +96,12 @@ export class RenderJob {
   get elapsed(): number {
     const end = this.finishedAt || performance.now();
     return (end - this.started - this.pausedTotal) / 1000;
+  }
+
+  /** The job starts with a one-sample pass over the image (probe tiles aside): adaptive AA guide. */
+  get previewed(): boolean {
+    const first = this.tiles.find((t) => !t.probe);
+    return !!first && first.samples === 1 && this.tiles.some((t) => t.samples > 1);
   }
 
   peek(): Tile | undefined {

@@ -49,6 +49,7 @@ export const COLOR_MODES = {
   'Orbit trap: punto': 1,
   'Orbit trap: croce': 2,
   'Stripe average': 3,
+  'Smooth istogramma': 4,
 } as const;
 
 export const NEWTON = FRACTAL_TYPES.Newton;
@@ -367,14 +368,34 @@ export function sanitizeParams(p: Params): void {
   if (!isDecimal(p.centerXBig) || !isDecimal(p.centerYBig)) p.centerXBig = p.centerYBig = '';
 }
 
-/** Famous Mandelbrot locations (power 2). */
-export const PLACES: Record<string, { centerX: number; centerY: number; scale: number }> = {
-  'Spirale profonda (×10¹⁴)': { centerX: -0.743643887037151, centerY: 0.13182590420533, scale: 1e-13 },
-  'Valle dei cavallucci marini': { centerX: -0.7453, centerY: 0.1127, scale: 0.012 },
-  'Spirale profonda': { centerX: -0.7436447, centerY: 0.1318252, scale: 0.0006 },
-  'Valle degli elefanti': { centerX: 0.2818, centerY: 0.0108, scale: 0.018 },
-  'Mini-Mandelbrot sull’antenna': { centerX: -1.7549, centerY: 0, scale: 0.03 },
-  'Tripla spirale': { centerX: -0.0881, centerY: 0.6555, scale: 0.012 },
+/** A famous view: its type (default Mandelbrot, power 2, no Julia) and where to look. */
+export interface Place {
+  type?: number;
+  julia?: boolean;
+  juliaCx?: number;
+  juliaCy?: number;
+  lyapSeq?: string;
+  centerX: number;
+  centerY: number;
+  scale: number;
+}
+
+const T = FRACTAL_TYPES;
+export const PLACES: Record<string, Place> = {
+  'Mandelbrot · Spirale profonda (×10¹⁴)': { centerX: -0.743643887037151, centerY: 0.13182590420533, scale: 1e-13 },
+  'Mandelbrot · Valle dei cavallucci marini': { centerX: -0.7453, centerY: 0.1127, scale: 0.012 },
+  'Mandelbrot · Spirale profonda': { centerX: -0.7436447, centerY: 0.1318252, scale: 0.0006 },
+  'Mandelbrot · Valle degli elefanti': { centerX: 0.2818, centerY: 0.0108, scale: 0.018 },
+  'Mandelbrot · Mini-Mandelbrot sull’antenna': { centerX: -1.7549, centerY: 0, scale: 0.03 },
+  'Mandelbrot · Tripla spirale': { centerX: -0.0881, centerY: 0.6555, scale: 0.012 },
+  'Burning Ship · L’armada': { type: T['Burning Ship'], centerX: -1.762, centerY: 0.028, scale: 0.05 },
+  'Seno · Bordo di un bulbo': { type: T['Seno (c·sin z)'], centerX: 1.38, centerY: 0.62, scale: 0.15 },
+  'Seno · Julia c = 1 + 0,1i': { type: T['Seno (c·sin z)'], julia: true, juliaCx: 1, juliaCy: 0.1, centerX: 0, centerY: 0, scale: 3 },
+  'Esponenziale · Capelli': { type: T['Esponenziale (c·eᶻ)'], centerX: 2.2, centerY: 0, scale: 0.8 },
+  'Esponenziale · Julia c = 0,38': { type: T['Esponenziale (c·eᶻ)'], julia: true, juliaCx: 0.38, juliaCy: 0, centerX: 0, centerY: 0, scale: 3 },
+  'Lyapunov · Zircon Zity': { type: T.Lyapunov, lyapSeq: 'BBBBBBAAAAAA', centerX: 2.95, centerY: 3.7, scale: 0.3 },
+  'Lyapunov · AABAB': { type: T.Lyapunov, lyapSeq: 'AABAB', centerX: 3.7, centerY: 2.95, scale: 0.45 },
+  'Lyapunov · ABBA': { type: T.Lyapunov, lyapSeq: 'ABBA', centerX: 3.2, centerY: 3.2, scale: 0.8 },
 };
 
 /** Relative GPU cost of a full-quality frame (1 = defaults at 1280×960). */

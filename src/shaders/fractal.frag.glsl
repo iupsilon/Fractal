@@ -69,7 +69,15 @@ uniform vec2 u_phoenixPLo;
 uniform uint u_zero;
 
 // Colouring (u_colorMode values must match COLOR_MODES in params.ts)
-uniform int u_colorMode;     // 0 smooth, 1 point trap, 2 cross trap, 3 stripe average
+uniform int u_colorMode;     // 0 smooth, 1 point trap, 2 cross trap, 3 stripe average, 4 histogram
+// Histogram colouring (histogram.ts): CDF of the escape counts of a small probe render of the
+// same view, HIST_BINS texels over x = log(ν + 1) / log(maxIter + 1). Without one (u_histOn
+// off) mode 4 colours like smooth.
+uniform highp sampler2D u_hist;
+uniform bool u_histOn;
+uniform int u_histIter;      // maxIter of the probe (a video keyframe has its own u_maxIter)
+// Probe render: output x (16 bits in r, g) and b = 1 for escaped points instead of a colour.
+uniform bool u_nuOut;
 uniform vec2 u_trapPoint;
 uniform float u_stripeDensity;
 uniform vec3 u_palA;
@@ -90,6 +98,7 @@ uniform float u_edges;       // darkening of thin filaments from the distance es
 uniform int u_kaleido;       // mirror symmetry around the view centre (1 = off)
 
 const int MAX_ITER_CAP = 100000;  // matches effectiveIter() cap in deep.ts
+const int HIST_BINS = 1024;       // matches histogram.ts
 const int REF_TEX_WIDTH = 2048;   // matches deep.ts
 const float TAU = 6.28318530718;
 const float NEWTON_TOL = 1e-5;
@@ -625,11 +634,11 @@ vec3 shadeEscape(vec2 p, vec2 d) {
   vec2 c = u_julia ? jc : p;
   // Main cardioid and period-2 bulb of the classic Mandelbrot set are inside, known without
   // iterating (only where the colour does not depend on the orbit: smooth and stripes).
-  if (u_type == 0 && !u_julia && !u_deep && !u_df && u_power == 2.0 && (u_colorMode == 0 || u_colorMode == 3)) {
+  if (u_type == 0 && !u_julia && !u_deep && !u_df && u_power == 2.0 && (u_colorMode == 0 || u_colorMode == 3 || u_colorMode == 4)) {
     float xq = c.x - 0.25;
     float q = xq * xq + c.y * c.y;
     vec2 b = c + vec2(1.0, 0.0);
-    if (q * (q + xq) <= 0.25 * c.y * c.y || dot(b, b) <= 0.0625) return u_classify ? vec3(0.0) : u_interior;
+    if (q * (q + xq) <= 0.25 * c.y * c.y || dot(b, b) <= 0.0625) return u_classify || u_nuOut ? vec3(0.0) : u_interior;
   }
   // Some maps keep bounded orbits beyond a small bailout: raise it so points are not misclassified.
   float bail = u_bailout;
@@ -820,6 +829,13 @@ vec3 shadeEscape(vec2 p, vec2 d) {
     frac = clamp(frac, 0.0, 1.0);
   }
   float nu = float(n) - 1.0 + frac;
+  // Position of ν on the histogram axis.
+  float hx = clamp(log(nu + 1.0) / log(float(u_histIter) + 1.0), 0.0, 1.0);
+  if (u_nuOut) {
+    if (!escaped) return vec3(0.0);
+    float v = floor(hx * 65535.0 + 0.5);
+    return vec3(floor(v / 256.0) / 255.0, mod(v, 256.0) / 255.0, 1.0);
+  }
 
   // Class 1 = escaped, 0 = inside: their boundary is the fractal measured by box counting.
   // Magnet's converged points are a third class (0.5).
@@ -843,6 +859,14 @@ vec3 shadeEscape(vec2 p, vec2 d) {
     float avg = stripe / float(n);
     float avgPrev = n > 1 ? stripePrev / float(n - 1) : avg;
     col = palette(u_colorFreq * mix(avgPrev, avg, frac) * 2.0 + u_colorOffset);
+  } else if (u_colorMode == 4 && u_histOn) {
+    // Share of the escaped probe pixels with a lower count, interpolated between bins: every
+    // colour of the palette covers about the same area, whatever the zoom.
+    float b = hx * float(HIST_BINS) - 0.5;
+    int i0 = clamp(int(floor(b)), 0, HIST_BINS - 1);
+    int i1 = min(i0 + 1, HIST_BINS - 1);
+    float cdf = mix(texelFetch(u_hist, ivec2(i0, 0), 0).r, texelFetch(u_hist, ivec2(i1, 0), 0).r, clamp(b - floor(b), 0.0, 1.0));
+    col = palette(u_colorFreq * 1.25 * cdf + u_colorOffset);
   } else {
     col = palette(u_colorFreq * log(nu + 1.0) + u_colorOffset);
   }

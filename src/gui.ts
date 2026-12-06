@@ -11,6 +11,8 @@ export interface GuiActions {
   changed(): void;
   /** Type or Julia mode changed: jump to that fractal's default framing. */
   resetView(): void;
+  /** Copies a link to the current view. */
+  copyLink(): void;
   /** Jump to one of PLACES. */
   goTo(place: string): void;
   exportPng(): void;
@@ -287,7 +289,7 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
   );
   const placeCtl = tip(
     fFractal.add(nav, 'place', [NO_PLACE, ...Object.keys(PLACES)]).name('Luoghi famosi'),
-    'Vola in un punto noto del Mandelbrot.',
+    'Vola in un punto noto: Mandelbrot e altri tipi (il tipo cambia con il luogo).',
   ).onChange((name: string) => {
     if (name === NO_PLACE) return;
     actions.goTo(name);
@@ -299,7 +301,7 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
   const fColor = gui.addFolder('Colore');
   const modeCtl = tip(
     fColor.add(p, 'colorMode', COLOR_MODES).name('Modalità'),
-    'Smooth: sfumature per velocità di fuga. Orbit trap: distanza dell’orbita da un punto o da una croce. Stripe: strisce dall’angolo dell’orbita.',
+    'Smooth: sfumature per velocità di fuga. Orbit trap: distanza dell’orbita da un punto o da una croce. Stripe: strisce dall’angolo dell’orbita. Smooth istogramma: i colori seguono la distribuzione delle iterazioni nella vista, così restano ben distribuiti a ogni zoom.',
   ).onChange(() => refresh());
   const trapX = tip(fColor.add(p, 'trapX', -2, 2, 0.001).name('Trap x'), 'Posizione della trappola (asse reale).');
   const trapY = tip(fColor.add(p, 'trapY', -2, 2, 0.001).name('Trap y'), 'Posizione della trappola (asse immaginario).');
@@ -392,6 +394,10 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     'Pixel calcolati rispetto allo schermo. Sotto 1 è più veloce, sopra 1 più nitido.',
   );
   fView.add({ reset: () => actions.resetView() }, 'reset').name('Reimposta vista (R)');
+  tip(
+    fView.add({ link: () => actions.copyLink() }, 'link').name('Copia link alla vista'),
+    'Copia un indirizzo che riapre esattamente questa vista, anche negli zoom profondi. È anche l’indirizzo nella barra del browser.',
+  );
 
   // --- Export ------------------------------------------------------------
   const fExport = gui.addFolder('Esporta').close();
