@@ -267,8 +267,8 @@ function cpowDD(z: CDD, n: number): CDD {
 
 // --- double-double elementary functions (for non-integer powers) --------------------
 
-const LN2: DD = [0.6931471805599453, 2.3190468138462996e-17];
-const PI_2: DD = [1.5707963267948966, 6.123233995736766e-17];
+const LN2: DD = [Math.LN2, 2.3190468138462996e-17];
+const PI_2: DD = [Math.PI / 2, 6.123233995736766e-17];
 
 /** a · s for s a power of two (exact). */
 const ddScale = (a: DD, s: number): DD => [a[0] * s, a[1] * s];
@@ -345,7 +345,7 @@ function cpowFrac64(z: CDD, p: number): CDD {
   const r = Math.hypot(x, y);
   if (r === 0) return [ZERO, ZERO];
   const a = Math.atan2(y, x) * p;
-  const m = Math.pow(r, p);
+  const m = r ** p;
   return [
     [m * Math.cos(a), 0],
     [m * Math.sin(a), 0],

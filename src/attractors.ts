@@ -178,7 +178,7 @@ export const ATTRACTORS: Record<string, AttractorDef> = {
         o[2] = x * y - beta * z;
       }),
     axes: [0, 2],
-    note: FLOW_NOTE + ' Il valore noto (circa 2,06) riguarda l’attrattore in 3D.',
+    note: `${FLOW_NOTE} Il valore noto (circa 2,06) riguarda l’attrattore in 3D.`,
   },
   Rössler: {
     labels: ['a', 'b', 'c'],
@@ -280,7 +280,10 @@ function seeded(seed: number): () => number {
  */
 function run(def: AttractorDef, prm: number[], count: number, rnd: () => number): { u: Float64Array; v: Float64Array; restarts: number } {
   const s = new Float64Array(3);
-  const reset = () => def.start.forEach((x, i) => (s[i] = x + (rnd() - 0.5) * 1e-3));
+  const reset = () =>
+    def.start.forEach((x, i) => {
+      s[i] = x + (rnd() - 0.5) * 1e-3;
+    });
   reset();
   const [a, b, c, d] = prm;
   const [ia, ib] = def.axes;
@@ -399,7 +402,9 @@ export class AttractorJob extends DensityJob {
   }
 
   private reset(): void {
-    this.shape.def.start.forEach((x, i) => (this.s[i] = x + (Math.random() - 0.5) * 1e-3));
+    this.shape.def.start.forEach((x, i) => {
+      this.s[i] = x + (Math.random() - 0.5) * 1e-3;
+    });
     this.warm = 1000;
   }
 

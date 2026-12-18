@@ -145,7 +145,9 @@ export class GalleryView {
   }
 
   private clear(): void {
-    this.urls.forEach((u) => URL.revokeObjectURL(u));
+    this.urls.forEach((u) => {
+      URL.revokeObjectURL(u);
+    });
     this.urls = [];
     this.grid.replaceChildren();
   }

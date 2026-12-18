@@ -165,7 +165,9 @@ export class Renderer {
     let tex: WebGLTexture | null = null;
     if (cdf) {
       const data = new Float32Array(cdf.length * 4);
-      cdf.forEach((v, i) => (data[4 * i] = v));
+      cdf.forEach((v, i) => {
+        data[4 * i] = v;
+      });
       // floatTexture binds to the active unit: keep it off unit 0 (reference orbit).
       gl.activeTexture(gl.TEXTURE3);
       tex = floatTexture(gl, data);
@@ -225,7 +227,7 @@ export class Renderer {
       if (lambdaC && (dx !== 0 || dy !== 0)) return false;
       return Math.hypot(dx, dy) <= 3 * p.scale;
     };
-    let i = this.refs.findIndex(fits);
+    const i = this.refs.findIndex(fits);
     let ref: CachedRef;
     if (i >= 0) {
       ref = this.refs.splice(i, 1)[0];
@@ -454,7 +456,9 @@ export class Renderer {
     gl.uniform1i(this.u('u_bla'), 1);
     gl.uniform1i(this.u('u_blaOn'), ref?.bla ? 1 : 0);
     const blaStarts = new Int32Array(HYBRID_MAX);
-    ref?.bla?.forEach((s, k) => (blaStarts[k] = s));
+    ref?.bla?.forEach((s, k) => {
+      blaStarts[k] = s;
+    });
     gl.uniform1iv(this.u('u_critBla'), blaStarts);
     gl.uniform1i(this.u('u_refLen'), ref?.len ?? 0);
     const starts = new Int32Array(HYBRID_MAX);

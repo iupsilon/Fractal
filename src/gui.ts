@@ -154,7 +154,10 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
   // Each new parameter set costs a framing pass (~30 ms): the sliders edit a copy, applied to
   // params on release, so no job (colour cycling included) sees a value mid-drag.
   const attrUi = { attrA: p.attrA, attrB: p.attrB, attrC: p.attrC, attrD: p.attrD };
-  const syncAttrUi = () => ATTR_KEYS.forEach((k) => (attrUi[k] = p[k]));
+  const syncAttrUi = () =>
+    ATTR_KEYS.forEach((k) => {
+      attrUi[k] = p[k];
+    });
   const attrCtls = ATTR_KEYS.map((k) =>
     tip(fOrbits.add(attrUi, k, -3, 3, 0.001), 'Parametro dell’attrattore: piccoli cambi possono trasformare la figura (o farla collassare in pochi punti).').onFinishChange(() => {
       if (p[k] === attrUi[k]) return;
@@ -171,7 +174,9 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
       actions.resetView();
       actions.changed();
       syncAttrUi();
-      attrCtls.forEach((c) => c.updateDisplay());
+      attrCtls.forEach((c) => {
+        c.updateDisplay();
+      });
     },
     reset: () => {
       const def = ATTRACTORS[p.attractor];
@@ -180,7 +185,9 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
       actions.resetView();
       actions.changed();
       syncAttrUi();
-      attrCtls.forEach((c) => c.updateDisplay());
+      attrCtls.forEach((c) => {
+        c.updateDisplay();
+      });
     },
   };
   const randomAttrCtl = tip(fOrbits.add(orbitActions, 'randomize').name('Attrattore casuale'), 'Cerca a caso parametri che danno una figura (non un punto fisso né una fuga).');
@@ -509,7 +516,9 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     edgesCtl.show(shadable);
     samplesCtl.show(!planar);
     syncAttrUi(); // undo, restore and the shape menu change params behind the sliders
-    gui.controllersRecursive().forEach((c) => c.updateDisplay());
+    gui.controllersRecursive().forEach((c) => {
+      c.updateDisplay();
+    });
   }
 
   refresh();

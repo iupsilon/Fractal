@@ -288,7 +288,10 @@ function cumulative(def: IfsDef): Float64Array {
   const total = def.maps.reduce((s, f) => s + f.p, 0);
   const cdf = new Float64Array(def.maps.length);
   let acc = 0;
-  def.maps.forEach((f, i) => (cdf[i] = acc += f.p / total));
+  def.maps.forEach((f, i) => {
+    acc += f.p / total;
+    cdf[i] = acc;
+  });
   cdf[cdf.length - 1] = 1;
   return cdf;
 }

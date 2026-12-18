@@ -184,7 +184,10 @@ window.addEventListener('hashchange', () => {
 function undo(): void {
   commit();
   const prev = history.pop();
-  if (!prev) return toast('Niente da annullare');
+  if (!prev) {
+    toast('Niente da annullare');
+    return;
+  }
   restoreParams(params, prev);
   lastAnimation = animationKeys(); // restoring is not switching an animation on
   committed = structuredClone(prev);
@@ -1023,7 +1026,10 @@ function startAnalysis(): void {
     const key = curveDimKey();
     const cached = curveDimCache.get(key);
     shownCurveDim = key;
-    if (cached) return dimension.show(cached);
+    if (cached) {
+      dimension.show(cached);
+      return;
+    }
     dimension.busy('Calcolo…');
     // Let the "Calcolo…" text paint before the (synchronous) count.
     // Captured now: params may change before the timeout fires, and the result is cached under `key`.
@@ -1165,16 +1171,27 @@ async function saveView(): Promise<void> {
 }
 
 function startExport(p: Params, shift: number, baseW: number, baseH: number): void {
-  if (exportJob || videoJob || encoding) return toast('Esportazione già in corso');
+  if (exportJob || videoJob || encoding) {
+    toast('Esportazione già in corso');
+    return;
+  }
   const w = baseW * params.exportScale;
   const h = baseH * params.exportScale;
   if (w * h > MAX_EXPORT_PIXELS || Math.max(w, h) > MAX_EXPORT_SIDE) {
-    return toast(`${w}×${h} è troppo grande: scegli una dimensione minore o riduci la risoluzione.`, 'error');
+    toast(`${w}×${h} è troppo grande: scegli una dimensione minore o riduci la risoluzione.`, 'error');
+    return;
   }
-  if (p.family === CURVES) return void exportCurve(structuredClone(p), shift, w, h);
+  if (p.family === CURVES) {
+    void exportCurve(structuredClone(p), shift, w, h);
+    return;
+  }
   if (isDensity(p.family)) {
-    if (p.family === ORBITS && !isBuddha(p.attractor) && !attractorShape(p.attractor, attrParams(p)).ok) return toast(NO_ATTRACTOR);
-    return void exportIfs(structuredClone(p), shift, w, h);
+    if (p.family === ORBITS && !isBuddha(p.attractor) && !attractorShape(p.attractor, attrParams(p)).ok) {
+      toast(NO_ATTRACTOR);
+      return;
+    }
+    void exportIfs(structuredClone(p), shift, w, h);
+    return;
   }
   try {
     exportJob = new ExportJob(renderer, structuredClone(p), shift, w, h);
@@ -1214,7 +1231,8 @@ const IFS_EXPORT_MAX_POINTS = 1.5e9;
 /** IFS: the chaos game replayed at the target size, in slices so the page stays responsive. */
 async function exportIfs(p: Params, shift: number, w: number, h: number): Promise<void> {
   encoding = true;
-  const run = (ifsExport = { cancelled: false, progress: 0, w, h });
+  ifsExport = { cancelled: false, progress: 0, w, h };
+  const run = ifsExport;
   let job: DensityJob | null = null;
   try {
     const out = document.createElement('canvas');
@@ -1230,7 +1248,10 @@ async function exportIfs(p: Params, shift: number, w: number, h: number): Promis
       job.step(ctx, 30);
       run.progress = job.progress;
       const pct = Math.floor(job.progress * 100);
-      if (pct !== shownPct) toast(`Disegno ${w}×${h}: ${(shownPct = pct)}% · Esc annulla`);
+      if (pct !== shownPct) {
+        shownPct = pct;
+        toast(`Disegno ${w}×${h}: ${pct}% · Esc annulla`);
+      }
       await new Promise((r) => setTimeout(r, 0));
     }
     await deliver(out, p, shift);

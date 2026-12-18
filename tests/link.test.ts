@@ -29,12 +29,12 @@ describe('shareable links', () => {
     expect(paramsFromHash('')).toBeNull();
     expect(paramsFromHash('#section')).toBeNull();
     expect(paramsFromHash('#p=%7Bbroken')).toBeNull();
-    expect(paramsFromHash('#p=' + encodeURIComponent('[1,2]'))).toBeNull();
+    expect(paramsFromHash(`#p=${encodeURIComponent('[1,2]')}`)).toBeNull();
   });
 
   it('restoreParams sanitises what a link brings', () => {
     const p = createDefaultParams();
-    restoreParams(p, { ...createDefaultParams(), ...paramsFromHash('#p=' + encodeURIComponent(JSON.stringify({ maxIter: 1e9, type: 99, lyapSeq: 'xyz', scale: -1 })))! });
+    restoreParams(p, { ...createDefaultParams(), ...paramsFromHash(`#p=${encodeURIComponent(JSON.stringify({ maxIter: 1e9, type: 99, lyapSeq: 'xyz', scale: -1 }))}`)! });
     expect(p.maxIter).toBe(5000);
     expect(p.type).toBe(0);
     expect(p.lyapSeq).toBe('AB');

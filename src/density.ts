@@ -63,14 +63,18 @@ function workerPool(): Slot[] | null {
       };
       slot.worker.onerror = () => {
         // Give up on workers for good: running jobs continue on the main thread.
-        pool?.forEach((s) => s.worker.terminate());
+        pool?.forEach((s) => {
+          s.worker.terminate();
+        });
         pool = null;
       };
       made.push(slot);
     }
     pool = made;
   } catch {
-    made.forEach((s) => s.worker.terminate());
+    made.forEach((s) => {
+      s.worker.terminate();
+    });
     pool = null;
   }
   return pool;
@@ -266,7 +270,8 @@ export abstract class DensityJob {
     for (let k = 0; k < d.idx.length; k++) {
       const i = d.idx[k];
       if (i >= hits.length) continue;
-      const t = (hits[i] += d.hits[k]);
+      hits[i] += d.hits[k];
+      const t = hits[i];
       tsum[i] += d.tsum[k];
       if (t > max) max = t;
     }
@@ -361,7 +366,7 @@ export abstract class DensityJob {
       let g = bg[1];
       let b = bg[2];
       if (v > 0) {
-        const a = Math.pow(Math.log1p(v) * norm, gamma);
+        const a = (Math.log1p(v) * norm) ** gamma;
         const li = Math.min(LUT - 1, Math.floor((tsum[i] / (v * 255)) * (LUT - 1))) * 3;
         r += (lut[li] - r) * a;
         g += (lut[li + 1] - g) * a;
