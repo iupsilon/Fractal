@@ -3,6 +3,7 @@ import type { RenderTarget, Renderer } from './renderer';
 import { RenderJob, planTiles, tileCost, tileSizeFor, type Tile } from './scheduler';
 import { toImageData } from './images';
 import { histKey, probeTiles } from './histogram';
+import { t } from './i18n';
 
 /** Browsers refuse or crash on 2D canvases much larger than these. */
 export const MAX_EXPORT_PIXELS = 64 * 1024 * 1024;
@@ -37,7 +38,7 @@ export class ExportJob {
     this.out.width = width;
     this.out.height = height;
     const ctx = this.out.getContext('2d');
-    if (!ctx) throw new Error(`Il browser non riesce a creare un'immagine ${width}×${height}: scegli una dimensione minore.`);
+    if (!ctx) throw new Error(t('Il browser non riesce a creare un’immagine {w}×{h}.', { w: width, h: height }));
     this.ctx = ctx;
     const samples = Math.max(minSamples, params.samples);
     const size = tileSizeFor(params, samples);

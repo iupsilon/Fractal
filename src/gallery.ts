@@ -1,4 +1,5 @@
 import { CURVES, FRACTAL_TYPES, LYAPUNOV, NATURE, ORBITS, isRootFinding, type Params } from './params';
+import { currentLang, t } from './i18n';
 
 export interface SavedImage {
   id?: number;
@@ -57,7 +58,7 @@ export class GalleryStore {
       const r = op(tx.objectStore(STORE));
       tx.oncomplete = () => res(r.result);
       tx.onerror = () => rej(tx.error ?? r.error);
-      tx.onabort = () => rej(tx.error ?? new Error('Salvataggio annullato dal browser (spazio esaurito?).'));
+      tx.onabort = () => rej(tx.error ?? new Error(t('Salvataggio annullato dal browser (spazio esaurito?).')));
     });
   }
 
@@ -94,6 +95,18 @@ export function describe(p: Params): string {
 function zoomLabel(p: Params): string {
   const z = 1 / p.scale;
   return `zoom ×${z < 1000 ? z.toFixed(z < 10 ? 2 : 0) : z.toExponential(1)}`;
+}
+
+/** Same description with the names translated for the interface (file names stay ASCII). */
+function displayLabel(p: Params): string {
+  if (p.family === CURVES) return t(p.curve);
+  if (p.family === NATURE) return t(p.ifs);
+  if (p.family === ORBITS) return t(p.attractor);
+  const name = Object.entries(FRACTAL_TYPES).find(([, v]) => v === p.type)?.[0] ?? '?';
+  const shown = t(name);
+  if (p.type === LYAPUNOV) return `${shown} ${p.lyapSeq}`;
+  if (!p.julia) return shown;
+  return `${shown} ${isRootFinding(p.type) ? 'Nova' : 'Julia'}`;
 }
 
 export function fileName(img: SavedImage): string {
@@ -161,7 +174,7 @@ export class GalleryView {
     if (items.length === 0) {
       const empty = document.createElement('p');
       empty.className = 'empty';
-      empty.textContent = 'Nessuna immagine salvata. Usa “Salva” (tasto S) per aggiungere la vista corrente.';
+      empty.textContent = t('Nessuna immagine salvata. Usa “Salva” (tasto S) per aggiungere la vista corrente.');
       this.grid.replaceChildren(empty);
       return;
     }
@@ -171,13 +184,13 @@ export class GalleryView {
   private card(img: SavedImage): HTMLElement {
     const card = document.createElement('figure');
     card.className = 'card';
-    const label = describe(img.params);
+    const label = displayLabel(img.params);
 
     const thumbBtn = document.createElement('button');
     thumbBtn.type = 'button';
     thumbBtn.className = 'thumb';
-    thumbBtn.title = 'Ripristina questi parametri';
-    thumbBtn.setAttribute('aria-label', `Ripristina ${label}`);
+    thumbBtn.title = t('Ripristina questi parametri');
+    thumbBtn.setAttribute('aria-label', t('Ripristina {label}', { label }));
     const pic = document.createElement('img');
     const url = URL.createObjectURL(img.thumb);
     this.urls.push(url);
@@ -187,24 +200,24 @@ export class GalleryView {
     if (img.partial) {
       const badge = document.createElement('span');
       badge.className = 'badge';
-      badge.textContent = 'incompleta';
+      badge.textContent = t('incompleta');
       thumbBtn.append(badge);
     }
 
     const caption = document.createElement('figcaption');
-    const date = new Date(img.created).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' });
+    const date = new Date(img.created).toLocaleString(currentLang(), { dateStyle: 'short', timeStyle: 'short' });
     caption.textContent = `${label} · ${zoomLabel(img.params)} · ${img.width}×${img.height} · ${date}`;
 
     const actions = document.createElement('div');
     actions.className = 'actions';
     actions.append(
-      button('Scarica', `Scarica il PNG salvato (${img.width}×${img.height})`, () => this.hooks.onDownload(img)),
-      button('Esporta HD', 'Ricalcola questa immagine ad alta risoluzione e scaricala', () => this.hooks.onExportHd(img)),
+      button(t('Scarica'), t('Scarica il PNG salvato ({w}×{h})', { w: img.width, h: img.height }), () => this.hooks.onDownload(img)),
+      button(t('Esporta HD'), t('Ricalcola questa immagine ad alta risoluzione e scaricala'), () => this.hooks.onExportHd(img)),
       button(
-        'Elimina',
-        'Elimina dalla galleria',
+        t('Elimina'),
+        t('Elimina dalla galleria'),
         () => {
-          if (img.id === undefined || !confirm('Eliminare questa immagine dalla galleria?')) return;
+          if (img.id === undefined || !confirm(t('Eliminare questa immagine dalla galleria?'))) return;
           this.store
             .remove(img.id)
             .then(() => this.refresh())

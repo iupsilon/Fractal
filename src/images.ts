@@ -1,3 +1,5 @@
+import { t } from './i18n';
+
 /** Copies GL pixels (rows bottom-up) into an ImageData (rows top-down). */
 export function toImageData(px: Uint8Array, w: number, h: number): ImageData {
   const img = new ImageData(w, h);
@@ -18,7 +20,7 @@ export function pixelsToCanvas(px: Uint8Array, w: number, h: number): HTMLCanvas
 
 export function canvasToBlob(c: HTMLCanvasElement, type = 'image/png', quality?: number): Promise<Blob> {
   return new Promise((res, rej) =>
-    c.toBlob((b) => (b ? res(b) : rej(new Error('Codifica immagine fallita.'))), type, quality),
+    c.toBlob((b) => (b ? res(b) : rej(new Error(t('Codifica immagine fallita.')))), type, quality),
   );
 }
 

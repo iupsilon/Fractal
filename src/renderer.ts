@@ -3,6 +3,7 @@ import fragSrc from './shaders/fractal.frag.glsl?raw';
 import { MAX_ITER, REF_TEX_WIDTH, centerDelta, effectiveIter, isDeep, isDoubleFloat, isExt, isFractionalPower, mirrorable, needsDDPower, refBits, refOffset, referenceOrbit, type ReferenceOrbits } from './deep';
 import { buildBla } from './bla';
 import { HISTOGRAM, buildCdf, histKey, probeSize, usesHistogram } from './histogram';
+import { t } from './i18n';
 import type { Tile } from './scheduler';
 import { pow2, toDouble } from './fixed';
 
@@ -107,7 +108,7 @@ export class Renderer {
       preserveDrawingBuffer: false,
       powerPreference: 'high-performance',
     });
-    if (!gl) throw new Error('WebGL2 non disponibile in questo browser.');
+    if (!gl) throw new Error(t('WebGL2 non disponibile in questo browser.'));
     this.gl = gl;
     this.program = link(gl, compile(gl, gl.VERTEX_SHADER, vertSrc), compile(gl, gl.FRAGMENT_SHADER, fragSrc));
     this.vao = gl.createVertexArray()!;
@@ -284,14 +285,15 @@ export class Renderer {
     const gl = this.gl;
     const tex = gl.createTexture()!;
     const fbo = gl.createFramebuffer()!;
-    const t: RenderTarget = { tex, fbo, width: 0, height: 0 };
-    this.resizeTarget(t, width, height);
+    const target: RenderTarget = { tex, fbo, width: 0, height: 0 };
+    this.resizeTarget(target, width, height);
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
     const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    if (status !== gl.FRAMEBUFFER_COMPLETE) throw new Error(`Framebuffer incompleto (0x${status.toString(16)}).`);
-    return t;
+    if (status !== gl.FRAMEBUFFER_COMPLETE)
+      throw new Error(t('Framebuffer incompleto (0x{code}).', { code: status.toString(16) }));
+    return target;
   }
 
   /** Reallocates (and clears to black) when the size changes. */
@@ -509,7 +511,7 @@ function compile(gl: WebGL2RenderingContext, type: number, src: string): WebGLSh
   gl.shaderSource(s, src);
   gl.compileShader(s);
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-    throw new Error(`Errore di compilazione shader:\n${gl.getShaderInfoLog(s)}`);
+    throw new Error(t('Errore di compilazione shader:\n{log}', { log: gl.getShaderInfoLog(s) ?? '' }));
   }
   return s;
 }
@@ -520,7 +522,7 @@ function link(gl: WebGL2RenderingContext, vs: WebGLShader, fs: WebGLShader): Web
   gl.attachShader(prog, fs);
   gl.linkProgram(prog);
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    throw new Error(`Errore di link del programma:\n${gl.getProgramInfoLog(prog)}`);
+    throw new Error(t('Errore di link del programma:\n{log}', { log: gl.getProgramInfoLog(prog) ?? '' }));
   }
   return prog;
 }

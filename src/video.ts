@@ -8,6 +8,7 @@
  */
 import { defaultView, type Params } from './params';
 import { ExportJob } from './export';
+import { t } from './i18n';
 import type { Renderer } from './renderer';
 import { WebmWriter } from './webm';
 
@@ -76,7 +77,7 @@ export class ZoomVideoJob {
     this.frameCanvas.width = this.width;
     this.frameCanvas.height = this.height;
     const ctx = this.frameCanvas.getContext('2d');
-    if (!ctx) throw new Error('Il browser non riesce a creare il fotogramma del video.');
+    if (!ctx) throw new Error(t('Il browser non riesce a creare il fotogramma del video.'));
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     this.ctx = ctx;
@@ -99,7 +100,7 @@ export class ZoomVideoJob {
       this.ready = true;
       return;
     }
-    throw new Error('Questo browser non sa codificare video VP9 o VP8.');
+    throw new Error(t('Questo browser non sa codificare video VP9 o VP8.'));
   }
 
   /** Total frames of the video. */

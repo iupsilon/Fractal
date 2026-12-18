@@ -1,4 +1,5 @@
 import { plotSvg, type DimensionResult } from './dimension';
+import { t } from './i18n';
 
 /** Floating panel showing the box-counting estimate, the theoretical value and the log–log plot. */
 export class DimensionPanel {
@@ -49,17 +50,17 @@ export class DimensionPanel {
 
     const big = document.createElement('p');
     big.className = 'value';
-    big.textContent = Number.isFinite(res.d) ? `D ≈ ${res.d.toFixed(3)}` : 'D non stimabile';
+    big.textContent = Number.isFinite(res.d) ? `D ≈ ${res.d.toFixed(3)}` : t('D non stimabile');
     const r2 = document.createElement('span');
     r2.className = 'r2';
     r2.textContent = Number.isFinite(res.r2) ? `R² ${res.r2.toFixed(4)}` : '';
     big.append(' ', r2);
 
     const parts: Element[] = [big];
-    if (res.theoretical !== undefined) parts.push(para('theory', `Valore teorico: ${res.theoretical.toFixed(4)}`));
-    if (res.note) parts.push(para('muted', res.note));
+    if (res.theoretical !== undefined) parts.push(para('theory', t('Valore teorico: {value}', { value: res.theoretical.toFixed(4) })));
+    if (res.note) parts.push(para('muted', t(res.note)));
     parts.push(plotSvg(res));
-    parts.push(para('muted small', res.method));
+    parts.push(para('muted small', t(res.method)));
     result.append(...parts);
     this.body.replaceChildren(result);
   }

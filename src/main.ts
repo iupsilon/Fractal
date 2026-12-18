@@ -44,9 +44,12 @@ import { Renderer, type RenderTarget } from './renderer';
 import { GpuPacer, RenderJob, planTiles, tileCost, tileSizeFor } from './scheduler';
 import { histKey, probeTiles } from './histogram';
 import { hashFromParams, paramsFromHash } from './link';
+import { currentLang, initI18n, t } from './i18n';
+
+initI18n();
 
 let lastNoAttractor = '';
-const NO_ATTRACTOR = 'Con questi parametri il punto cade in un punto fisso, in un ciclo o fugge: nessun attrattore da disegnare.';
+const NO_ATTRACTOR = t('Con questi parametri il punto cade in un punto fisso, in un ciclo o fugge: nessun attrattore da disegnare.');
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 const canvas = $<HTMLCanvasElement>('#view');
@@ -185,7 +188,7 @@ function undo(): void {
   commit();
   const prev = history.pop();
   if (!prev) {
-    toast('Niente da annullare');
+    toast(t('Niente da annullare'));
     return;
   }
   restoreParams(params, prev);
@@ -230,7 +233,7 @@ function invalidate(record = true): void {
   // A complex-plane estimate refers to one view: drop a running one, grey out a shown one.
   if (analysis) {
     cancelAnalysis();
-    dimension.message('La vista è cambiata: premi “Calcola” per una nuova stima.');
+    dimension.message(t('La vista è cambiata: premi “Calcola” per una nuova stima.'));
   } else if (params.family === COMPLEX) dimension.stale();
 }
 
@@ -336,18 +339,18 @@ function stop(): void {
   if (exportJob) {
     exportJob.dispose();
     exportJob = null;
-    toast('Esportazione annullata');
+    toast(t('Esportazione annullata'));
     return;
   }
   if (videoJob) {
     videoJob.cancel();
     videoJob = null;
-    toast('Video annullato');
+    toast(t('Video annullato'));
     return;
   }
   if (analysis) {
     cancelAnalysis();
-    dimension.message('Calcolo annullato.');
+    dimension.message(t('Calcolo annullato.'));
   }
   // The breathing frame on screen has one sample per pixel: when it stops, render that same
   // frame again at full quality (a second Esc pauses that render).
@@ -414,10 +417,10 @@ const ui = buildGui(params, {
   copyLink: () => {
     commit();
     persist();
-    const failed = () => toast('Il browser non permette di copiare: usa l’indirizzo nella barra.', 'error');
+    const failed = () => toast(t('Il browser non permette di copiare: usa l’indirizzo nella barra.'), 'error');
     // No clipboard API outside secure contexts (http on a LAN address).
     if (!navigator.clipboard) return failed();
-    navigator.clipboard.writeText(location.href).then(() => toast('Link alla vista copiato'), failed);
+    navigator.clipboard.writeText(location.href).then(() => toast(t('Link alla vista copiato')), failed);
   },
   findMinibrot: () => findMinibrot(),
   exportPng: () => startExport(liveParams(), currentShift(), canvas.width, canvas.height),
@@ -437,7 +440,7 @@ let minibrotWorker: Worker | null = null;
  */
 function findMinibrot(): void {
   if (!minibrotCapable(params, COMPLEX, FRACTAL_TYPES.Mandelbrot)) {
-    toast('Il cerca minibrot funziona sul Mandelbrot (non Julia) con esponente intero.');
+    toast(t('Il cerca minibrot funziona sul Mandelbrot (non Julia) con esponente intero.'));
     return;
   }
   minibrotWorker?.terminate();
@@ -446,26 +449,26 @@ function findMinibrot(): void {
   const view = viewKey(params);
   const worker = new MinibrotWorker();
   minibrotWorker = worker;
-  toast('Cerco il minibrot più vicino al centro…');
+  toast(t('Cerco il minibrot più vicino al centro…'));
   const done = () => {
     worker.terminate();
     if (minibrotWorker === worker) minibrotWorker = null;
   };
   worker.onerror = worker.onmessageerror = () => {
     done();
-    toast('Ricerca del minibrot non riuscita.', 'error');
+    toast(t('Ricerca del minibrot non riuscita.'), 'error');
   };
   worker.onmessage = (e: MessageEvent<MinibrotResult>) => {
     done();
     const r = e.data;
-    if (viewKey(params) !== view) return toast('La vista è cambiata: ricerca del minibrot annullata.');
+    if (viewKey(params) !== view) return toast(t('La vista è cambiata: ricerca del minibrot annullata.'));
     if (!r.ok) {
       toast(
         r.reason === 'period'
-          ? 'Nessun minibrot vicino al centro entro le iterazioni attuali: zooma su un’antenna o un filamento, o alza il dettaglio.'
+          ? t('Nessun minibrot vicino al centro entro le iterazioni attuali: zooma su un’antenna o un filamento, o alza il dettaglio.')
           : r.reason === 'far'
-            ? 'Il minibrot trovato è lontano dalla vista: zooma un po’ di più su quello che ti interessa.'
-            : 'Ricerca del minibrot non riuscita.',
+            ? t('Il minibrot trovato è lontano dalla vista: zooma un po’ di più su quello che ti interessa.')
+            : t('Ricerca del minibrot non riuscita.'),
         r.reason === 'error' ? 'error' : 'info',
       );
       return;
@@ -479,7 +482,7 @@ function findMinibrot(): void {
     params.scale = scale;
     ui.refresh();
     invalidate();
-    toast(`Minibrot di periodo ${r.period.toLocaleString('it-IT')} · Ctrl+Z torna indietro`);
+    toast(t('Minibrot di periodo {period} · Ctrl+Z torna indietro', { period: r.period.toLocaleString(currentLang()) }));
   };
   worker.postMessage({ x, y, bits, radius: params.scale, degree: params.power, maxPeriod: effectiveIter(params) });
 }
@@ -499,7 +502,7 @@ function resetAll(): void {
   resize();
   invalidate();
   commit();
-  toast('Impostazioni predefinite ripristinate · Ctrl+Z annulla');
+  toast(t('Impostazioni predefinite ripristinate · Ctrl+Z annulla'));
 }
 
 function resetView(): void {
@@ -539,11 +542,11 @@ const gallery = new GalleryView($('#gallery'), store, {
     showFamily();
     resize();
     invalidate();
-    toast('Parametri ripristinati · Ctrl+Z per tornare indietro');
+    toast(t('Parametri ripristinati · Ctrl+Z per tornare indietro'));
   },
   onDownload: (img) => {
     downloadBlob(img.blob, fileName(img));
-    toast(`Scaricata ${fileName(img)}`);
+    toast(t('Scaricata {name}', { name: fileName(img) }));
   },
   // Re-render at the saved frame size, not the current window's.
   onExportHd: (img) => startExport(img.params, img.colorShift, img.width, img.height),
@@ -565,7 +568,7 @@ const dimension = new DimensionPanel($('#dimension'), () => startAnalysis(), (op
   if (open) {
     gallery.toggle(false);
     if (params.family !== COMPLEX) startAnalysis();
-    else dimension.message('Premi “Calcola” per stimare la dimensione del bordo nella vista corrente.');
+    else dimension.message(t('Premi “Calcola” per stimare la dimensione del bordo nella vista corrente.'));
   } else {
     cancelAnalysis();
     btnDimension.focus();
@@ -593,14 +596,14 @@ window.addEventListener(
       if (minibrotWorker) {
         minibrotWorker.terminate();
         minibrotWorker = null;
-        toast('Ricerca del minibrot interrotta.');
+        toast(t('Ricerca del minibrot interrotta.'));
       } else if (canStop()) stop();
       else if (gallery.isOpen) gallery.toggle(false);
       else if (dimension.isOpen) dimension.toggle(false);
       return;
     }
-    const t = e.target as HTMLElement;
-    const typing = t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement;
+    const target = e.target as HTMLElement;
+    const typing = target instanceof HTMLInputElement || target instanceof HTMLSelectElement || target instanceof HTMLTextAreaElement;
     if (typing) return;
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
       e.preventDefault();
@@ -609,7 +612,7 @@ window.addEventListener(
     }
     if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
     // Buttons: Space would also click them, so let the default happen.
-    if (e.key === ' ' && t instanceof HTMLButtonElement) return;
+    if (e.key === ' ' && target instanceof HTMLButtonElement) return;
     switch (e.key.toLowerCase()) {
       case ' ':
         e.preventDefault();
@@ -698,14 +701,14 @@ canvas.addEventListener('webglcontextlost', (e) => {
     videoJob.cancel();
     videoJob = null;
   }
-  if (analysis) dimension.message('Calcolo interrotto dal reset della GPU.');
+  if (analysis) dimension.message(t('Calcolo interrotto dal reset della GPU.'));
   cancelAnalysis();
   if (viewJob instanceof DensityJob) viewJob.dispose();
   viewJob = null;
   pacer.reset();
-  toast('La GPU si è resettata (impostazioni troppo pesanti?). Ripristino in corso…', 'error');
+  toast(t('La GPU si è resettata (impostazioni troppo pesanti?). Ripristino in corso…'), 'error');
   restoreTimer = window.setTimeout(
-    () => showFatal('La GPU non è stata ripristinata. Ricarica la pagina e riduci iterazioni, antialiasing o risoluzione.'),
+    () => showFatal(t('La GPU non è stata ripristinata. Ricarica la pagina e riduci iterazioni, antialiasing o risoluzione.')),
     8000,
   );
 });
@@ -723,8 +726,8 @@ canvas.addEventListener('webglcontextrestored', () => {
     animationPaused = true;
     toast(
       contextLosses > 1
-        ? 'GPU ripristinata. Rendering in pausa: riduci iterazioni o antialiasing, poi premi Spazio.'
-        : 'GPU ripristinata. Rendering in pausa: premi Spazio per riprendere.',
+        ? t('GPU ripristinata. Rendering in pausa: riduci iterazioni o antialiasing, poi premi Spazio.')
+        : t('GPU ripristinata. Rendering in pausa: premi Spazio per riprendere.'),
     );
   } catch (e) {
     showFatal(e);
@@ -743,7 +746,7 @@ function frame(now: number): void {
     exportJob = null;
     videoJob?.cancel();
     videoJob = null;
-    if (analysis) dimension.message('Calcolo interrotto da un errore.');
+    if (analysis) dimension.message(t('Calcolo interrotto da un errore.'));
     cancelAnalysis();
     toastError(e);
   }
@@ -857,48 +860,54 @@ function updateStatus(): void {
   let state = 'idle';
   // Curves and IFS: drawn on the CPU, no iterations or precision limits to report.
   const curves = params.family !== COMPLEX;
-  const verb = curves ? 'Costruzione' : 'Rendering';
+  const verb = curves ? t('Costruzione') : t('Rendering');
   if (exportJob) {
     value = exportJob.job.progress;
     state = 'export';
-    text = `Esportazione ${exportJob.width}×${exportJob.height}: ${Math.floor(value * 100)}% · Esc annulla`;
-    live = 'Esportazione in corso';
+    text = t('Esportazione {w}×{h}: {pct}% · Esc annulla', { w: exportJob.width, h: exportJob.height, pct: Math.floor(value * 100) });
+    live = t('Esportazione in corso');
   } else if (videoJob) {
     value = videoJob.progress;
     state = 'export';
-    const mb = (videoJob.encodedBytes / 1e6).toLocaleString('it-IT', { maximumFractionDigits: 1 });
-    text = `Video ${videoJob.width}×${videoJob.height}: fotogramma chiave ${videoJob.keyframeNumber}/${videoJob.keyframes + 1} · ${Math.floor(value * 100)}% · ${mb} MB · Esc annulla`;
-    live = 'Video in corso';
+    const mb = (videoJob.encodedBytes / 1e6).toLocaleString(currentLang(), { maximumFractionDigits: 1 });
+    text = t('Video {w}×{h}: fotogramma chiave {frame}/{total} · {pct}% · {mb} MB · Esc annulla', {
+      w: videoJob.width,
+      h: videoJob.height,
+      frame: videoJob.keyframeNumber,
+      total: videoJob.keyframes + 1,
+      pct: Math.floor(value * 100),
+      mb,
+    });
+    live = t('Video in corso');
   } else if (ifsExport) {
     value = ifsExport.progress;
     state = 'export';
-    text = `Esportazione ${ifsExport.w}×${ifsExport.h}: ${Math.floor(value * 100)}% · Esc annulla`;
-    live = 'Esportazione in corso';
+    text = t('Esportazione {w}×{h}: {pct}% · Esc annulla', { w: ifsExport.w, h: ifsExport.h, pct: Math.floor(value * 100) });
+    live = t('Esportazione in corso');
   } else if (encoding) {
     state = 'export';
-    text = live = 'Codifica del file…';
+    text = live = t('Codifica del file…');
   } else if (viewJob && !viewJob.done && !(breathing() && !animationPaused && !viewJob.paused)) {
     value = viewJob.progress;
     state = viewJob.paused ? 'paused' : 'running';
-    text = viewJob.paused
-      ? `Interrotto al ${Math.floor(value * 100)}% · Spazio riprende`
-      : `${verb} ${Math.floor(value * 100)}% · Esc interrompe`;
-    live = viewJob.paused ? 'Interrotto' : `${verb} in corso`;
+    const pct = Math.floor(value * 100);
+    text = viewJob.paused ? t('Interrotto al {pct}% · Spazio riprende', { pct }) : t('{verb} {pct}% · Esc interrompe', { verb, pct });
+    live = viewJob.paused ? t('Interrotto') : t('{verb} in corso', { verb });
   } else if (animating()) {
     state = animationPaused ? 'paused' : 'cycling';
-    const what = breathing() ? 'Julia che respira' : 'Animazione colori';
-    text = live = animationPaused ? 'Animazione in pausa · Spazio riprende' : `${what} · Esc ferma`;
+    const what = breathing() ? t('Julia che respira') : t('Animazione colori');
+    text = live = animationPaused ? t('Animazione in pausa · Spazio riprende') : t('{what} · Esc ferma', { what });
   } else if (viewJob) {
-    text = `Completato in ${viewJob.elapsed.toFixed(2)} s`;
-    live = 'Completato';
+    text = t('Completato in {sec} s', { sec: viewJob.elapsed.toFixed(2) });
+    live = t('Completato');
   } else {
     text = live = '';
   }
-  if (viewJob instanceof CurveJob) text += ` · ${viewJob.path.drawn.toLocaleString('it-IT')} segmenti`;
-  if (viewJob instanceof DensityJob) text += ` · ${(viewJob.points / 1e6).toLocaleString('it-IT', { maximumFractionDigits: 1 })} M punti`;
+  if (viewJob instanceof CurveJob) text += ` · ${viewJob.path.drawn.toLocaleString(currentLang())} ${t('segmenti')}`;
+  if (viewJob instanceof DensityJob) text += ` · ${(viewJob.points / 1e6).toLocaleString(currentLang(), { maximumFractionDigits: 1 })} M ${t('punti')}`;
   const iters = effectiveIter(params);
   const cost = relativeCost(params, canvas.width * canvas.height, iters);
-  if (cost > 20 && state !== 'export') text += ` · calcolo ×${Math.round(cost)} più pesante della vista iniziale`;
+  if (cost > 20 && state !== 'export') text += t(' · calcolo ×{cost} più pesante della vista iniziale', { cost: Math.round(cost) });
   setText('status', statusText, text);
   // Screen readers get state changes only, not every percent.
   setText('live', statusLive, live);
@@ -912,13 +921,13 @@ function updateStatus(): void {
   }
 
   const stopMode = canStop() || !canResume();
-  setText('run', btnRunLabel, stopMode ? 'Interrompi' : 'Riprendi');
+  setText('run', btnRunLabel, stopMode ? t('Interrompi') : t('Riprendi'));
   btnRun.dataset.mode = stopMode ? 'stop' : 'resume';
   btnRun.disabled = !canStop() && !canResume();
   btnRun.classList.toggle('active', canStop());
   btnUndo.disabled = history.length === 0 && JSON.stringify(params) === JSON.stringify(committed);
   btnExport.disabled = !!exportJob || !!videoJob || encoding;
-  btnExport.title = `Calcola e scarica un PNG ${canvas.width * params.exportScale}×${canvas.height * params.exportScale} (E)`;
+  btnExport.title = t('Calcola e scarica un PNG {w}×{h} (E)', { w: canvas.width * params.exportScale, h: canvas.height * params.exportScale });
 
   const floor = minScale(params);
   if (!curves && params.scale <= floor * 1.01 && !warnedPrecision) {
@@ -926,13 +935,13 @@ function updateStatus(): void {
     toast(
       floor === MIN_SCALE || floor === LYAP_MIN_SCALE
         ? params.type === FRACTAL_TYPES.Gorgo
-          ? 'Zoom massimo per questo frattale: Gorgo ha lo zoom profondo solo con esponente intero.'
-          : 'Zoom massimo per questo frattale: non ha lo zoom profondo.'
+          ? t('Zoom massimo per questo frattale: Gorgo ha lo zoom profondo solo con esponente intero.')
+          : t('Zoom massimo per questo frattale: non ha lo zoom profondo.')
         : floor === DF_MIN_SCALE
-          ? 'Zoom massimo in doppia precisione raggiunto (×10¹⁰).'
+          ? t('Zoom massimo in doppia precisione raggiunto (×10¹⁰).')
           : floor === DEEP_FRAC_MIN_SCALE
-            ? 'Zoom massimo con esponente non intero raggiunto (×10²⁸). Con esponente intero si arriva a ×10³⁰⁰.'
-            : 'Zoom massimo raggiunto (×10³⁰⁰).',
+            ? t('Zoom massimo con esponente non intero raggiunto (×10²⁸). Con esponente intero si arriva a ×10³⁰⁰.')
+            : t('Zoom massimo raggiunto (×10³⁰⁰).'),
     );
   } else if (params.scale > floor * 1.5) {
     warnedPrecision = false;
@@ -940,13 +949,13 @@ function updateStatus(): void {
 
   const zoom = 1 / params.scale;
   const digits = Math.min(16, Math.max(6, Math.ceil(-Math.log10(params.scale)) + 3));
-  const deep = curves ? '' : isDeep(params) ? ' · zoom profondo' : isDoubleFloat(params) ? ' · doppia precisione' : '';
+  const deep = curves ? '' : isDeep(params) ? ` · ${t('zoom profondo')}` : isDoubleFloat(params) ? ` · ${t('doppia precisione')}` : '';
   setText(
     'hud',
     hud,
-    `centro ${(params.centerX + params.centerXLo).toFixed(digits)}, ${(params.centerY + params.centerYLo).toFixed(digits)} · ` +
+    `${t('centro')} ${(params.centerX + params.centerXLo).toFixed(digits)}, ${(params.centerY + params.centerYLo).toFixed(digits)} · ` +
       `zoom ×${zoom < 1000 ? zoom.toFixed(2) : zoom.toExponential(2)}` +
-      (curves ? '' : ` · ${iters.toLocaleString('it-IT')} iterazioni${deep}`) +
+      (curves ? '' : ` · ${iters.toLocaleString(currentLang())} ${t('iterazioni')}${deep}`) +
       ` · ${canvas.width}×${canvas.height}`,
   );
 }
@@ -970,8 +979,10 @@ function cpuDimension(p: Params): DimensionResult {
   if (p.family === ORBITS) {
     if (isBuddha(p.attractor)) {
       throw new Error(
-        'La Buddhabrot è una densità di orbite, non un insieme con un bordo netto: non ha una dimensione da box-counting. ' +
-          'Per la dimensione del bordo usa il Mandelbrot nel piano complesso.',
+        t(
+          'La Buddhabrot è una densità di orbite, non un insieme con un bordo netto: non ha una dimensione da box-counting. ' +
+            'Per la dimensione del bordo usa il Mandelbrot nel piano complesso.',
+        ),
       );
     }
     const def = ATTRACTORS[p.attractor];
@@ -982,11 +993,14 @@ function cpuDimension(p: Params): DimensionResult {
     const N = 2_000_000;
     return analyse(
       boxCountPoints(attractorPoints(p.attractor, prm, N)),
-      `Box-counting su ${N.toLocaleString('it-IT')} punti dell’orbita. Si contano le caselle di lato ε ` +
-        'che contengono punti; D è la pendenza della retta. I punti grigi sono scale così fini che i punti ' +
-        'non bastano a riempire le caselle.',
+      t(
+        'Box-counting su {n} punti dell’orbita. Si contano le caselle di lato ε ' +
+          'che contengono punti; D è la pendenza della retta. I punti grigi sono scale così fini che i punti ' +
+          'non bastano a riempire le caselle.',
+        { n: N.toLocaleString(currentLang()) },
+      ),
       classic ? def.dimension : undefined,
-      def.note,
+      t(def.note),
     );
   }
   if (p.family === NATURE) {
@@ -994,11 +1008,14 @@ function cpuDimension(p: Params): DimensionResult {
     const N = 2_000_000;
     return analyse(
       boxCountPoints(samplePoints(ifsShape(p.ifs, p.flameSeed), N)),
-      `Box-counting su ${N.toLocaleString('it-IT')} punti del gioco del caos. Si contano le caselle di lato ε ` +
-        'che contengono punti; D è la pendenza della retta. I punti grigi sono scale così fini che i punti ' +
-        'non bastano a riempire le caselle.',
+      t(
+        'Box-counting su {n} punti del gioco del caos. Si contano le caselle di lato ε ' +
+          'che contengono punti; D è la pendenza della retta. I punti grigi sono scale così fini che i punti ' +
+          'non bastano a riempire le caselle.',
+        { n: N.toLocaleString(currentLang()) },
+      ),
       def.dimension,
-      def.dimensionNote,
+      t(def.dimensionNote),
     );
   }
   const def = CURVE_DEFS[p.curve];
@@ -1006,11 +1023,14 @@ function cpuDimension(p: Params): DimensionResult {
   const path = buildCurve(p.curve, depth);
   return analyse(
     boxCountPolyline(path.points, path.segmentLength),
-    `Box-counting sulla curva al livello ${depth} (${path.drawn.toLocaleString('it-IT')} segmenti). ` +
-      'Si contano le caselle di lato ε toccate dalla curva; D è la pendenza della retta. ' +
-      'I punti grigi sono scale più piccole di un segmento, dove la curva sembra una semplice linea (pendenza → 1).',
+    t(
+      'Box-counting sulla curva al livello {depth} ({segments} segmenti). ' +
+        'Si contano le caselle di lato ε toccate dalla curva; D è la pendenza della retta. ' +
+        'I punti grigi sono scale più piccole di un segmento, dove la curva sembra una semplice linea (pendenza → 1).',
+      { depth, segments: path.drawn.toLocaleString(currentLang()) },
+    ),
     def.dimension,
-    def.dimensionNote,
+    t(def.dimensionNote),
   );
 }
 
@@ -1030,7 +1050,7 @@ function startAnalysis(): void {
       dimension.show(cached);
       return;
     }
-    dimension.busy('Calcolo…');
+    dimension.busy(t('Calcolo…'));
     // Let the "Calcolo…" text paint before the (synchronous) count.
     // Captured now: params may change before the timeout fires, and the result is cached under `key`.
     const p = structuredClone(params);
@@ -1049,7 +1069,7 @@ function startAnalysis(): void {
   const p = structuredClone(params);
   const target = renderer.createTarget(view.width, view.height);
   analysis = { job: new RenderJob(planTiles(view.width, view.height, tileSizeFor(p, 1), [1]), p, 0), target };
-  dimension.busy('Calcolo del bordo sulla GPU…');
+  dimension.busy(t('Calcolo del bordo sulla GPU…'));
 }
 
 /** Renders classification tiles within `budget`; returns units used. */
@@ -1078,25 +1098,31 @@ function finishAnalysis(a: { job: RenderJob; target: RenderTarget }): void {
   let count = 0;
   for (const v of mask) count += v;
   if (count < 16) {
-    dimension.message('Nella vista non c’è abbastanza bordo da misurare: inquadra il contorno del frattale e ricalcola.');
+    dimension.message(t('Nella vista non c’è abbastanza bordo da misurare: inquadra il contorno del frattale e ricalcola.'));
     return;
   }
   const p = a.job.params;
   let theoretical: number | undefined;
   let note: string;
   if (isRootFinding(p.type))
-    note = `Bordo tra i bacini di ${p.type === NEWTON ? 'Newton' : 'Halley'}: non esiste una formula semplice per la dimensione.`;
+    note = t('Bordo tra i bacini di {name}: non esiste una formula semplice per la dimensione.', {
+      name: p.type === NEWTON ? 'Newton' : 'Halley',
+    });
   else if (p.type === FRACTAL_TYPES.Mandelbrot && !p.julia && p.power === 2) {
     theoretical = 2;
-    note =
-      'Il bordo del Mandelbrot ha dimensione di Hausdorff 2 (Shishikura, 1998). A risoluzione finita la stima esce più bassa: zooma sul contorno per avvicinarti.';
-  } else if (p.julia) note = 'Per gli insiemi di Julia la dimensione dipende da c e in generale non ha formula chiusa.';
-  else note = 'Per questa famiglia non è nota una formula chiusa.';
+    note = t(
+      'Il bordo del Mandelbrot ha dimensione di Hausdorff 2 (Shishikura, 1998). A risoluzione finita la stima esce più bassa: zooma sul contorno per avvicinarti.',
+    );
+  } else if (p.julia) note = t('Per gli insiemi di Julia la dimensione dipende da c e in generale non ha formula chiusa.');
+  else note = t('Per questa famiglia non è nota una formula chiusa.');
   dimension.show(
     analyse(
       boxCountMask(mask, w, h),
-      `Box-counting sul bordo (${count.toLocaleString('it-IT')} pixel di bordo, ${w}×${h}). ` +
-        'Caselle di 2, 4, 8… pixel; ε è relativo al lato corto della vista. Il primo punto (1 pixel) è escluso dalla retta.',
+      t(
+        'Box-counting sul bordo ({count} pixel di bordo, {w}×{h}). ' +
+          'Caselle di 2, 4, 8… pixel; ε è relativo al lato corto della vista. Il primo punto (1 pixel) è escluso dalla retta.',
+        { count: count.toLocaleString(currentLang()), w, h },
+      ),
       theoretical,
       note,
     ),
@@ -1152,7 +1178,7 @@ async function saveView(): Promise<void> {
   if (!viewJob || saving) return;
   saving = true;
   btnSave.disabled = true;
-  toast('Salvataggio…');
+  toast(t('Salvataggio…'));
   try {
     // While colours cycle the next frame is always in progress: the screen shows the last complete one.
     const job = animating() && !viewJob.done && lastDone ? lastDone : viewJob;
@@ -1160,8 +1186,8 @@ async function saveView(): Promise<void> {
     const src = snapshotView();
     const blob = await canvasToBlob(src);
     await addToGallery(src, blob, job.params, job.colorShift, partial);
-    const where = store.persistent ? 'nella galleria' : 'nella galleria (solo per questa sessione)';
-    toast(partial ? `Salvata ${where} · incompleta` : `Salvata ${where}`);
+    const where = store.persistent ? t('nella galleria') : t('nella galleria (solo per questa sessione)');
+    toast(partial ? t('Salvata {where} · incompleta', { where }) : t('Salvata {where}', { where }));
   } catch (e) {
     toastError(e);
   } finally {
@@ -1172,13 +1198,13 @@ async function saveView(): Promise<void> {
 
 function startExport(p: Params, shift: number, baseW: number, baseH: number): void {
   if (exportJob || videoJob || encoding) {
-    toast('Esportazione già in corso');
+    toast(t('Esportazione già in corso'));
     return;
   }
   const w = baseW * params.exportScale;
   const h = baseH * params.exportScale;
   if (w * h > MAX_EXPORT_PIXELS || Math.max(w, h) > MAX_EXPORT_SIDE) {
-    toast(`${w}×${h} è troppo grande: scegli una dimensione minore o riduci la risoluzione.`, 'error');
+    toast(t('{w}×{h} è troppo grande: scegli una dimensione minore o riduci la risoluzione.', { w, h }), 'error');
     return;
   }
   if (p.family === CURVES) {
@@ -1203,14 +1229,14 @@ function startExport(p: Params, shift: number, baseW: number, baseH: number): vo
 /** Curves are vector data: the export simply redraws them at the target size. */
 async function exportCurve(p: Params, shift: number, w: number, h: number): Promise<void> {
   encoding = true;
-  toast(`Disegno ${w}×${h}…`);
+  toast(t('Disegno {w}×{h}…', { w, h }));
   await new Promise((r) => setTimeout(r, 30));
   try {
     const out = document.createElement('canvas');
     out.width = w;
     out.height = h;
     const ctx = out.getContext('2d');
-    if (!ctx) throw new Error(`Il browser non riesce a creare un'immagine ${w}×${h}.`);
+    if (!ctx) throw new Error(t('Il browser non riesce a creare un’immagine {w}×{h}.', { w, h }));
     const def = CURVE_DEFS[p.curve];
     const path = buildCurve(p.curve, clampDepth(def, p.curveDepth));
     clearCurveCanvas(ctx, w, h, p);
@@ -1239,18 +1265,18 @@ async function exportIfs(p: Params, shift: number, w: number, h: number): Promis
     out.width = w;
     out.height = h;
     const ctx = out.getContext('2d');
-    if (!ctx) throw new Error(`Il browser non riesce a creare un'immagine ${w}×${h}.`);
+    if (!ctx) throw new Error(t('Il browser non riesce a creare un’immagine {w}×{h}.', { w, h }));
     job = makeDensityJob(p, shift, w, h, undefined, IFS_EXPORT_MAX_POINTS);
     job.previewPaints = false;
     let shownPct = -1;
     while (!job.done) {
-      if (run.cancelled) return toast('Esportazione annullata');
+      if (run.cancelled) return toast(t('Esportazione annullata'));
       job.step(ctx, 30);
       run.progress = job.progress;
       const pct = Math.floor(job.progress * 100);
       if (pct !== shownPct) {
         shownPct = pct;
-        toast(`Disegno ${w}×${h}: ${pct}% · Esc annulla`);
+        toast(t('Disegno {w}×{h}: {pct}% · Esc annulla', { w, h, pct }));
       }
       await new Promise((r) => setTimeout(r, 0));
     }
@@ -1279,11 +1305,11 @@ async function finishExport(job: ExportJob): Promise<void> {
 
 /** Zoom video from the starting view down to this one (complex family only). */
 async function startVideo(p: Params, shift: number): Promise<void> {
-  if (exportJob || videoJob || encoding) return toast('Esportazione già in corso');
-  if (p.family !== COMPLEX) return toast('Il video zoom è disponibile solo per i frattali del piano complesso.');
-  if (!videoSupported()) return toast('Questo browser non supporta la codifica video (WebCodecs).', 'error');
+  if (exportJob || videoJob || encoding) return toast(t('Esportazione già in corso'));
+  if (p.family !== COMPLEX) return toast(t('Il video zoom è disponibile solo per i frattali del piano complesso.'));
+  if (!videoSupported()) return toast(t('Questo browser non supporta la codifica video (WebCodecs).'), 'error');
   const keys = videoKeyframes(p);
-  const seconds = (keys / p.videoSpeed).toLocaleString('it-IT', { maximumFractionDigits: 1 });
+  const seconds = (keys / p.videoSpeed).toLocaleString(currentLang(), { maximumFractionDigits: 1 });
   const job = new ZoomVideoJob(renderer, structuredClone(p), shift, canvas.width, canvas.height, p.videoSpeed);
   encoding = true;
   try {
@@ -1296,7 +1322,7 @@ async function startVideo(p: Params, shift: number): Promise<void> {
   // Another export started, or the GPU was reset (new renderer) while the encoder was set up.
   if (exportJob || videoJob || contextLost || renderer !== job.renderer) return job.cancel();
   videoJob = job;
-  toast(`Video di ${seconds} s a ${VIDEO_FPS} fotogrammi/s: ${keys + 1} fotogrammi chiave da calcolare. Esc annulla.`);
+  toast(t('Video di {seconds} s a {fps} fotogrammi/s: {frames} fotogrammi chiave da calcolare. Esc annulla.', { seconds, fps: VIDEO_FPS, frames: keys + 1 }));
 }
 
 async function finishVideo(job: ZoomVideoJob): Promise<void> {
@@ -1306,7 +1332,7 @@ async function finishVideo(job: ZoomVideoJob): Promise<void> {
     const blob = await job.finish();
     const name = `frattale-zoom-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.webm`;
     downloadBlob(blob, name);
-    toast(`Scaricato ${name} (${(blob.size / 1e6).toLocaleString('it-IT', { maximumFractionDigits: 1 })} MB, cartella Download)`);
+    toast(t('Scaricato {name} ({mb} MB, cartella Download)', { name, mb: (blob.size / 1e6).toLocaleString(currentLang(), { maximumFractionDigits: 1 }) }));
   } catch (e) {
     toastError(e);
   } finally {
@@ -1328,10 +1354,10 @@ async function deliver(out: HTMLCanvasElement, p: Params, shift: number): Promis
     partial: false,
   };
   downloadBlob(blob, fileName(img));
-  toast(`Scaricata ${fileName(img)} (cartella Download)`);
+  toast(t('Scaricata {name} (cartella Download)', { name: fileName(img) }));
   try {
     await addToGallery(out, blob, p, shift, false);
   } catch (e) {
-    toast(`File scaricato, ma non salvato in galleria: ${e instanceof Error ? e.message : e}`, 'error');
+    toast(t('File scaricato, ma non salvato in galleria: {error}', { error: e instanceof Error ? e.message : String(e) }), 'error');
   }
 }

@@ -8,6 +8,7 @@
  */
 import { DensityJob } from './density';
 import type { BoxPoint } from './dimension';
+import { t } from './i18n';
 import type { Params } from './params';
 
 /** x' = a·x + b·y + e, y' = c·x + d·y + f, chosen with probability p. */
@@ -214,11 +215,11 @@ function makeFlame(seed: number): IfsDef {
     }
     const def: IfsDef = {
       maps,
-      dimensionNote: `Fiamma frattale (seme ${seed}): trasformazioni affini seguite da variazioni non lineari; nessun valore teorico.`,
+      dimensionNote: t('Fiamma frattale (seme {seed}): trasformazioni affini seguite da variazioni non lineari; nessun valore teorico.', { seed }),
     };
     if (spread(def) > 0.05) return def;
   }
-  return { maps: IFS_DEFS['Felce di Barnsley'].maps, dimensionNote: 'Seme senza una fiamma utilizzabile: mostro la felce.' };
+  return { maps: IFS_DEFS['Felce di Barnsley'].maps, dimensionNote: t('Seme senza una fiamma utilizzabile: mostro la felce.') };
 }
 
 /** Rough size of the attractor (inter-quantile range); 0 when the orbit degenerates. */

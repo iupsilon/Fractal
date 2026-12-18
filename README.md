@@ -1,87 +1,161 @@
 # Fractal
 
-Esploratore interattivo di frattali nel browser: TypeScript, Vite e WebGL2, pannello lil-gui.
-Etichette dell'interfaccia in italiano, codice e commenti in inglese.
+[![CI](https://github.com/iupsilon/Fractal/actions/workflows/ci.yml/badge.svg)](https://github.com/iupsilon/Fractal/actions/workflows/ci.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Node.js 22.12+](https://img.shields.io/badge/Node.js-22.12%2B-339933?logo=nodedotjs&logoColor=white)](package.json)
+[![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)](package.json)
+[![WebGL2](https://img.shields.io/badge/WebGL-2-5586A4?logo=webgl&logoColor=white)](package.json)
 
-## Avvio
+**An interactive fractal universe that runs entirely in your browser.** Dive from the Mandelbrot set down to scale 1e-300, grow L-system plants, paint fractal flames, chase strange attractors, explore Buddhabrot orbits and export high-resolution art — all powered by a single WebGL2 fragment shader, with no backend.
+
+![Mandelbrot spiral](docs/screenshots/mandelbrot-spiral.jpg)
+
+## Try it in 30 seconds
+
+Requirements: Node.js 22.12+ and a browser with WebGL2.
 
 ```bash
 npm install
-npm run dev           # http://localhost:5173, HMR anche sui file .glsl
+npm run dev
 ```
 
-Aprire `index.html` o `dist/index.html` dal disco non funziona: i browser bloccano i module
-script su `file://`. Per un file unico apribile con doppio clic usare `build:single`.
+Open <http://localhost:5173>, scroll to zoom, drag to pan and press **H** to hide the panels and enjoy the image.
 
-## Comandi
+Prefer a portable file? Build the self-contained version and double-click it — no server needed:
 
 ```bash
-npm run dev           # server di sviluppo Vite
-npm run build         # typecheck + build in dist/
-npm run build:single  # un solo dist-single/index.html, funziona da file://
-npm run preview       # serve dist/
-npm run typecheck     # solo tsc
-npm test              # vitest run (tests/*.test.ts)
-npm run lint          # Biome lint
+npm run build:single  # output: dist-single/index.html
 ```
 
-## Cosa c'è
+For a regular production build:
 
-- **Piano complesso** (shader WebGL2): Mandelbrot, Burning Ship, Tricorn, Celtic, Buffalo,
-  Perpendicolare, Lambda, Phoenix, Magnet I/II, Newton, Halley, Ibrido alternato, Gorgo,
-  trascendenti `c·sin z`, `c·cos z`, `c·e^z`, Lyapunov. Julia, esponente variabile,
-  sequenze ibride, torsione.
-- **Deep zoom** fino a scala 1e-300: perturbazione con orbita di riferimento, BLA, floatexp,
-  centro in virgola fissa BigInt oltre 1e-24, fallback double-float.
-- **Colore**: palette coseno, orbit trap punto/croce, stripe average, istogramma,
-  luce 3D con contorni e caleidoscopio.
-- **Altre famiglie**: curve L-system, IFS (felci, alberi, fiamme), attrattori strani e
-  Buddhabrot/Anti-Buddhabrot su canvas 2D con densità di punti e Web Worker.
-- **Strumenti**: ricerca minibrot, dimensione box-counting, export PNG ad alta risoluzione,
-  video zoom WebM, galleria IndexedDB, link condivisibili, undo.
+```bash
+npm run build         # output: dist/
+npm run preview       # serve dist/
+```
 
-## Precisione
+The regular production build must be served over HTTP(S): browsers block ES modules on `file://`. The single-file build works directly from disk.
 
-Limite di zoom per tipo (`minScale` in `src/interaction.ts`):
+## Gallery
 
-| Percorso | Scala minima |
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/mandelbrot-spiral.jpg" alt="Mandelbrot spiral"><br><sub><b>Complex plane</b> — Mandelbrot spiral with 3D lighting</sub></td>
+    <td width="50%"><img src="docs/screenshots/burning-ship.jpg" alt="Burning Ship"><br><sub><b>Complex plane</b> — Burning Ship</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/julia.jpg" alt="Julia set"><br><sub><b>Complex plane</b> — Julia set</sub></td>
+    <td width="50%"><img src="docs/screenshots/lyapunov.jpg" alt="Lyapunov fractal"><br><sub><b>Complex plane</b> — Lyapunov fractal</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/sine-julia.jpg" alt="Sine Julia set"><br><sub><b>Transcendental</b> — Julia set of c·sin z</sub></td>
+    <td width="50%"><img src="docs/screenshots/curves-hilbert.jpg" alt="Hilbert curve"><br><sub><b>L-system curves</b> — Hilbert curve</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/curves-plant.jpg" alt="L-system plant"><br><sub><b>L-system curves</b> — Branching plant</sub></td>
+    <td width="50%"><img src="docs/screenshots/ifs-fern.jpg" alt="IFS fern"><br><sub><b>IFS nature</b> — Barnsley fern</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/ifs-flame.jpg" alt="Fractal flame"><br><sub><b>IFS nature</b> — Fractal flame</sub></td>
+    <td width="50%"><img src="docs/screenshots/attractor-clifford.jpg" alt="Clifford attractor"><br><sub><b>Strange attractors</b> — Clifford attractor</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/attractor-aizawa.jpg" alt="Aizawa attractor"><br><sub><b>Strange attractors</b> — Aizawa attractor</sub></td>
+    <td width="50%"><img src="docs/screenshots/buddhabrot.jpg" alt="Buddhabrot"><br><sub><b>Orbits</b> — Buddhabrot</sub></td>
+  </tr>
+</table>
+
+### Interface
+
+The controls cover each fractal family, live parameters and a gallery of saved views right in the browser.
+
+![Fractal explorer interface](docs/screenshots/ui.png)
+
+## Features
+
+- **Complex plane in real time**: Mandelbrot, Burning Ship, Tricorn, Celtic, Buffalo, Perpendicular, Lambda, Phoenix, Magnet I/II, Newton, Halley, alternating Hybrid, Gorgo and transcendental maps `c·sin z`, `c·cos z`, `c·e^z`, plus Lyapunov fractals. Julia mode, variable exponent, hybrid sequences and twist.
+- **Deep zoom to 1e-300**: perturbation with a reference orbit, BLA acceleration, floatexp arithmetic, BigInt fixed-point centre beyond 1e-24 and a double-float fallback.
+- **Colouring playground**: cosine palettes, point/cross orbit traps, stripe average, histogram colouring, 3D lighting with edges and kaleidoscope.
+- **More than the Mandelbrot set**: L-system curves drawn as polylines, plus iterated function systems (ferns, trees, fractal flames), strange attractors and Buddhabrot/Anti-Buddhabrot rendered as point clouds on a 2D canvas with density accumulation and Web Workers.
+- **Built-in tools**: minibrot search, box-counting fractal dimension, high-resolution PNG export, WebM zoom video export, IndexedDB gallery, shareable links and undo history.
+- **Ten UI languages**: Italiano, English, Español, Français, Deutsch, Português, Русский, 中文, 日本語 and العربية (right-to-left). Pick one in the toolbar or pass `?lang=en`; the choice is saved in `localStorage`.
+
+## Controls
+
+| Input | Action |
 | --- | --- |
-| float32 semplice | 2e-5 |
-| double-float | 1e-10 |
-| perturbazione floatexp | 1e-300 |
-| perturbazione con potenza frazionaria | 1e-28 |
+| Mouse wheel / pinch | Zoom |
+| Drag | Pan |
+| Double click | Zoom ×2 (hold Alt to zoom out) |
+| Shift + click | Pick Julia constant from that point |
+| Esc / Space | Stop / resume rendering |
+| Ctrl+Z / Backspace | Undo |
+| S | Save current view to gallery |
+| E | Export high-resolution PNG |
+| G | Open gallery |
+| D | Estimate fractal dimension |
+| M | Find nearest minibrot |
+| R | Reset view |
+| H | Hide / show panels |
+
+## Commands
+
+```bash
+npm run dev           # Vite dev server, HMR also reloads .glsl files
+npm run build         # typecheck + build into dist/
+npm run build:single  # one self-contained dist-single/index.html, works from file://
+npm run preview       # serve dist/
+npm run typecheck     # tsc only
+npm test              # vitest run (tests/*.test.ts, node: pure modules only)
+npm run lint          # Biome lint (warnings are errors)
+```
+
+## Precision
+
+Zoom limit per rendering path (`minScale` in `src/interaction.ts`):
+
+| Path | Minimum scale |
+| --- | --- |
+| Plain float32 | 2e-5 |
+| Double-float | 1e-10 |
+| Floatexp perturbation | 1e-300 |
+| Fractional-power perturbation | 1e-28 |
 | Lyapunov (float32) | 2e-4 |
 
-## Test e CI
+## Tests and CI
 
-I test coprono il nucleo numerico e le funzioni pure (fixed, deep, bla, minibrot, histogram,
-link, scheduler, video). Rendering, GUI e worker si verificano nel browser.
+Tests cover the numeric core and pure helpers (fixed point, deep zoom, BLA, minibrot, histogram, links, scheduler, video). Rendering, GUI and workers are verified in the browser.
 
-`.github/workflows/ci.yml` esegue typecheck, lint, test e le due build a ogni push su `master`
-e a ogni pull request.
+`.github/workflows/ci.yml` runs typecheck, lint, tests and both builds on every push to `master` and on pull requests.
 
-## Struttura (estratto)
+## Project structure
 
 ```text
 src/
-  params.ts          stato dell'app, tipi, luoghi, palette
-  main.ts            frame loop, job, export, undo, tastiera
-  renderer.ts        programma WebGL, target, tile, readback
-  scheduler.ts       tile e pacer GPU
-  deep.ts            deep zoom: perturbazione, BLA, double-float
-  shaders/           vertex e fragment shader
-  curves.ts          L-system
-  ifs.ts             IFS e fiamme
-  attractors.ts      attrattori strani
+  params.ts          app state, fractal types, places, palettes
+  main.ts            frame loop, jobs, export, undo, keyboard
+  renderer.ts        WebGL program, targets, tiles, readback
+  scheduler.ts       tiles and GPU pacer
+  deep.ts            deep zoom: perturbation, BLA, double-float
+  shaders/           vertex and fragment shader
+  curves.ts          L-systems
+  ifs.ts             IFS and flames
+  attractors.ts      strange attractors
   buddhabrot.ts      Buddhabrot
-  density.ts         densità di punti e pool worker
-  histogram.ts       colorazione a istogramma
-  minibrot.ts        ricerca minibrot
-  dimension.ts       dimensione box-counting
-  export.ts          export PNG
-  video.ts, webm.ts  video zoom
-  gallery.ts         galleria IndexedDB
-  link.ts            link condivisibili
-  gui.ts             pannello lil-gui
-tests/               vitest
+  density.ts         point density and worker pool
+  histogram.ts       histogram colouring
+  minibrot.ts        minibrot search
+  dimension.ts       box-counting dimension
+  export.ts          PNG export
+  video.ts, webm.ts  zoom video export
+  gallery.ts         IndexedDB gallery
+  link.ts            shareable links
+  i18n.ts            UI translations
+  gui.ts             lil-gui panel
+tests/               vitest tests
+docs/screenshots/    README screenshots
 ```
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).

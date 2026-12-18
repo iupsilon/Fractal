@@ -3,6 +3,8 @@
  * D is the slope of log N(ε) against log(1/ε) over the range where the set looks self-similar.
  */
 
+import { t } from './i18n';
+
 export interface BoxPoint {
   /** log2(1/ε) */
   x: number;
@@ -150,7 +152,7 @@ export function plotSvg(res: DimensionResult): SVGSVGElement {
   const svg = document.createElementNS(NS, 'svg');
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   svg.setAttribute('role', 'img');
-  svg.setAttribute('aria-label', `Grafico log-log del box-counting, pendenza ${res.d.toFixed(3)}`);
+  svg.setAttribute('aria-label', t('Grafico log-log del box-counting, pendenza {d}', { d: res.d.toFixed(3) }));
   const xs = res.points.map((p) => p.x);
   const ys = res.points.map((p) => p.y);
   const x0 = Math.min(...xs);

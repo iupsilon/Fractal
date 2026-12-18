@@ -6,69 +6,70 @@
     <title>Frattali</title>
   </head>
   <body>
-    <canvas id="view" aria-label="Frattale: rotella per lo zoom, trascina per spostare"></canvas>
+    <canvas id="view" aria-label="Frattale: rotella per lo zoom, trascina per spostare" data-i18n-aria="Frattale: rotella per lo zoom, trascina per spostare"></canvas>
     <canvas id="curve" aria-hidden="true" hidden></canvas>
 
-    <div id="toolbar" class="chrome" role="toolbar" aria-label="Rendering e salvataggio">
-      <button id="btn-run" type="button" data-mode="stop" title="Interrompi o riprendi il rendering (Esc / Spazio)">
+    <div id="toolbar" class="chrome" role="toolbar" aria-label="Rendering e salvataggio" data-i18n-aria="Rendering e salvataggio">
+      <button id="btn-run" type="button" data-mode="stop" title="Interrompi o riprendi il rendering (Esc / Spazio)" data-i18n-title="Interrompi o riprendi il rendering (Esc / Spazio)">
         <svg class="i i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5" /></svg>
         <svg class="i i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" /></svg>
-        <span class="label">Interrompi</span>
+        <span class="label" data-i18n="Interrompi">Interrompi</span>
       </button>
-      <button id="btn-undo" type="button" title="Annulla l'ultima modifica (Ctrl+Z / Backspace)">
+      <button id="btn-undo" type="button" title="Annulla l'ultima modifica (Ctrl+Z / Backspace)" data-i18n-title="Annulla l’ultima modifica (Ctrl+Z / Backspace)">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
-        <span class="label">Indietro</span>
+        <span class="label" data-i18n="Indietro">Indietro</span>
       </button>
       <span class="sep" aria-hidden="true"></span>
-      <button id="btn-save" type="button" title="Salva la vista corrente nella galleria, anche se incompleta (S)">
+      <button id="btn-save" type="button" title="Salva la vista corrente nella galleria, anche se incompleta (S)" data-i18n-title="Salva la vista corrente nella galleria, anche se incompleta (S)">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></svg>
-        <span class="label">Salva in galleria</span>
+        <span class="label" data-i18n="Salva in galleria">Salva in galleria</span>
       </button>
-      <button id="btn-export" type="button" title="Calcola e scarica un PNG ad alta risoluzione (E)">
+      <button id="btn-export" type="button" title="Calcola e scarica un PNG ad alta risoluzione (E)" data-i18n-title="Calcola e scarica un PNG ad alta risoluzione (E)">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></svg>
-        <span class="label">Esporta HD</span>
+        <span class="label" data-i18n="Esporta HD">Esporta HD</span>
       </button>
-      <button id="btn-gallery" type="button" aria-expanded="false" aria-controls="gallery" title="Apri la galleria (G)">
+      <button id="btn-gallery" type="button" aria-expanded="false" aria-controls="gallery" title="Apri la galleria (G)" data-i18n-title="Apri la galleria (G)">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="2" /><path d="m21 16-5-5-9 9" /></svg>
-        <span class="label">Galleria <span id="gallery-count"></span></span>
+        <span class="label"><span data-i18n="Galleria">Galleria</span> <span id="gallery-count"></span></span>
       </button>
-      <button id="btn-dimension" type="button" aria-expanded="false" aria-controls="dimension" title="Calcola la dimensione frattale (D)">
+      <button id="btn-dimension" type="button" aria-expanded="false" aria-controls="dimension" title="Calcola la dimensione frattale (D)" data-i18n-title="Calcola la dimensione frattale (D)">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20 20 4" /><path d="M4 20h16M4 20V4" /><circle cx="8" cy="15" r="1.2" /><circle cx="12" cy="11" r="1.2" /><circle cx="16" cy="7" r="1.2" /></svg>
-        <span class="label">Dimensione</span>
+        <span class="label" data-i18n="Dimensione">Dimensione</span>
       </button>
+      <select id="lang" aria-label="Lingua" data-i18n-aria="Lingua" title="Lingua" data-i18n-title="Lingua"></select>
       <div id="status">
         <span id="status-text"></span>
         <span id="status-live" class="sr-only" aria-live="polite"></span>
-        <div id="progress" role="progressbar" aria-label="Avanzamento" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div></div></div>
+        <div id="progress" role="progressbar" aria-label="Avanzamento" data-i18n-aria="Avanzamento" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div></div></div>
       </div>
     </div>
 
-    <aside id="gallery" class="chrome" aria-label="Galleria" hidden>
+    <aside id="gallery" class="chrome" aria-label="Galleria" data-i18n-aria="Galleria" hidden>
       <header>
-        <h2>Galleria</h2>
-        <button class="close" type="button" aria-label="Chiudi galleria" title="Chiudi (G / Esc)">
+        <h2 data-i18n="Galleria">Galleria</h2>
+        <button class="close" type="button" aria-label="Chiudi galleria" data-i18n-aria="Chiudi galleria" title="Chiudi (G / Esc)" data-i18n-title="Chiudi (G / Esc)">
           <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
         </button>
       </header>
-      <p class="note" hidden>Il browser non permette di salvare in modo permanente da questa pagina: le immagini restano solo finché non la chiudi. Scaricale per tenerle.</p>
+      <p class="note" hidden data-i18n="Il browser non permette di salvare in modo permanente da questa pagina: le immagini restano solo finché non la chiudi. Scaricale per tenerle.">Il browser non permette di salvare in modo permanente da questa pagina: le immagini restano solo finché non la chiudi. Scaricale per tenerle.</p>
       <div class="grid"></div>
     </aside>
 
-    <aside id="dimension" class="chrome" aria-label="Dimensione frattale" hidden>
+    <aside id="dimension" class="chrome" aria-label="Dimensione frattale" data-i18n-aria="Dimensione frattale" hidden>
       <header>
-        <h2>Dimensione frattale</h2>
-        <button class="close" type="button" aria-label="Chiudi pannello dimensione" title="Chiudi (D / Esc)">
+        <h2 data-i18n="Dimensione frattale">Dimensione frattale</h2>
+        <button class="close" type="button" aria-label="Chiudi pannello dimensione" data-i18n-aria="Chiudi pannello dimensione" title="Chiudi (D / Esc)" data-i18n-title="Chiudi (D / Esc)">
           <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
         </button>
       </header>
       <div class="body"></div>
-      <footer><button class="compute" type="button">Calcola</button></footer>
+      <footer><button class="compute" type="button" data-i18n="Calcola">Calcola</button></footer>
     </aside>
 
     <div id="toast" role="status" hidden></div>
     <div id="hud" class="chrome"></div>
     <div id="help" class="chrome">
-      <span class="full">Rotella: zoom · Trascina: sposta · Doppio clic: zoom ×2 (Alt: indietro) · Shift+clic: Julia da qui · Esc: interrompi · Spazio: riprendi · Ctrl+Z: indietro · S: salva · E: esporta · G: galleria · D: dimensione · M: minibrot · R: reimposta · </span>H: nascondi/mostra pannelli
+      <span class="full" data-i18n="Rotella: zoom · Trascina: sposta · Doppio clic: zoom ×2 (Alt: indietro) · Shift+clic: Julia da qui · Esc: interrompi · Spazio: riprendi · Ctrl+Z: indietro · S: salva · E: esporta · G: galleria · D: dimensione · M: minibrot · R: reimposta · ">Rotella: zoom · Trascina: sposta · Doppio clic: zoom ×2 (Alt: indietro) · Shift+clic: Julia da qui · Esc: interrompi · Spazio: riprendi · Ctrl+Z: indietro · S: salva · E: esporta · G: galleria · D: dimensione · M: minibrot · R: reimposta · </span><span data-i18n="H: nascondi/mostra pannelli">H: nascondi/mostra pannelli</span>
     </div>
     <pre id="error" hidden></pre>
     <script type="module" src="/src/main.ts"></script>
