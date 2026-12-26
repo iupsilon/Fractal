@@ -5,6 +5,7 @@ import { viteSingleFile } from 'vite-plugin-singlefile';
 // (browsers block module scripts loaded from file:// URLs).
 // strictPort stays off: if 5173 is taken Vite picks the next free port.
 export default defineConfig(({ mode }) => ({
+  base: './',
   server: { port: 5173 },
-  ...(mode === 'single' ? { base: './', plugins: [viteSingleFile()], build: { outDir: 'dist-single' } } : {}),
+  ...(mode === 'single' ? { plugins: [viteSingleFile()], build: { outDir: 'dist-single' } } : {}),
 }));

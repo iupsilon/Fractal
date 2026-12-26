@@ -1,5 +1,9 @@
 # Fractal
 
+## [▶ Try Fractal live](https://iupsilon.github.io/Fractal/)
+
+[Gallery and documentation](https://iupsilon.github.io/Fractal/docs/)
+
 [![CI](https://github.com/iupsilon/Fractal/actions/workflows/ci.yml/badge.svg)](https://github.com/iupsilon/Fractal/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Node.js 22.12+](https://img.shields.io/badge/Node.js-22.12%2B-339933?logo=nodedotjs&logoColor=white)](package.json)
@@ -103,6 +107,7 @@ The controls cover each fractal family, live parameters and a gallery of saved v
 ```bash
 npm run dev           # Vite dev server, HMR also reloads .glsl files
 npm run build         # typecheck + build into dist/
+npm run build:pages   # production build + docs/ gallery + .nojekyll into dist/
 npm run build:single  # one self-contained dist-single/index.html, works from file://
 npm run preview       # serve dist/
 npm run typecheck     # tsc only
