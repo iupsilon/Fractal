@@ -25,6 +25,8 @@ export const FRACTAL_TYPES = {
   'Coseno (c·cos z)': 15,
   'Esponenziale (c·eᶻ)': 16,
   Lyapunov: 17,
+  'Razionale (z² + c/z)': 18,
+  Householder: 19,
 } as const;
 
 /** Letters of the Hybrid sequence → escape-time type used for that step. */
@@ -55,7 +57,7 @@ export const COLOR_MODES = {
 export const NEWTON = FRACTAL_TYPES.Newton;
 export const HALLEY = FRACTAL_TYPES.Halley;
 /** Root-finding methods on z^d − 1 (basins of attraction, not escape time). */
-export const isRootFinding = (type: number) => type === NEWTON || type === HALLEY;
+export const isRootFinding = (type: number) => type === NEWTON || type === HALLEY || type === FRACTAL_TYPES.Householder;
 export const isMagnet = (type: number) => type === FRACTAL_TYPES['Magnet I'] || type === FRACTAL_TYPES['Magnet II'];
 /** The shader tracks the orbit derivative (3D light, filament edges): escape-time types except Magnet. */
 export const shades3d = (p: Pick<Params, 'type' | 'light' | 'edges'>) =>
@@ -90,13 +92,44 @@ export const FAMILIES = {
   'Curve (L-system)': 1,
   'Natura (IFS)': 2,
   'Orbite e attrattori': 3,
+  'Frattali 3D': 4,
+  'Automi cellulari': 5,
+  'Tassellature e geometrie': 6,
+  'Rumore frattale': 7,
+  'Crescita (DLA/Eden)': 8,
 } as const;
 export const COMPLEX = FAMILIES['Piano complesso'];
 export const CURVES = FAMILIES['Curve (L-system)'];
 export const NATURE = FAMILIES['Natura (IFS)'];
 export const ORBITS = FAMILIES['Orbite e attrattori'];
+export const THREE_D = FAMILIES['Frattali 3D'];
+export const AUTOMATA = FAMILIES['Automi cellulari'];
+export const TILINGS = FAMILIES['Tassellature e geometrie'];
+export const NOISE = FAMILIES['Rumore frattale'];
+export const DLA = FAMILIES['Crescita (DLA/Eden)'];
 /** Families drawn as a density of points on the 2D canvas (see density.ts). */
 export const isDensity = (family: number) => family === NATURE || family === ORBITS;
+/** Families rendered by the 2D canvas jobs (automata, tilings, noise, growth). */
+export const isCanvasFamily = (family: number) => family === AUTOMATA || family === TILINGS || family === NOISE || family === DLA;
+
+// Shape / preset names of the new families (labels are i18n keys as well).
+export const SHAPES_3D = ['Mandelbulb', 'Mandelbox', 'Menger', 'Julia dei quaternioni'] as const;
+export const AUTOMATA_NAMES = [
+  'Regola 30',
+  'Regola 90',
+  'Regola 110',
+  'Regola 45',
+  'Regola 60',
+  'Regola 150',
+  'Regola 22',
+  'Regola 126',
+  'Regola personalizzata',
+  'Gioco della vita',
+  'HighLife',
+] as const;
+export const TILING_NAMES = ['Penrose P3', 'Apollonio', 'Iperbolica {7,3}', 'Iperbolica {5,4}', 'Iperbolica {8,3}'] as const;
+export const NOISE_MODES = ['Nuvole (fBm)', 'Montagne (ridged)', 'Turbolenza', 'Dominio deformato', 'Vene di legno'] as const;
+export const GROWTH_NAMES = ['DLA', 'Eden'] as const;
 export const ORBIT_NAMES = [...Object.keys(ATTRACTORS), ...BUDDHA_NAMES];
 
 export interface Params {
@@ -138,6 +171,35 @@ export interface Params {
   flameSeed: number; // seed of the generated flame (ifs = FLAME_RANDOM)
   // orbits family: strange attractor or Buddhabrot (see attractors.ts, buddhabrot.ts)
   attractor: string;
+  // 3D raymarched fractal (see fractal3d.ts)
+  shape3d: string;
+  shapeScale: number; // Mandelbox scale / free shape parameter
+  shapeIter: number; // iterations of the distance estimator
+  detail3d: number; // raymarch steps
+  pitch: number; // camera elevation, degrees
+  quatCx: number;
+  quatCy: number;
+  quatCz: number;
+  quatCw: number;
+  // cellular automata
+  automaton: string;
+  caRule: number; // custom elementary rule (0…255)
+  caSteps: number; // generations for Life/Eden-style automata
+  caDensity: number; // initial live-cell probability
+  // tilings and geometry
+  tiling: string;
+  tilingDepth: number;
+  // fractal noise
+  noiseMode: string;
+  noiseOctaves: number;
+  noiseFrequency: number;
+  noiseLacunarity: number;
+  noiseGain: number;
+  noiseWarp: number;
+  // growth models
+  growth: string;
+  growthParticles: number;
+  patternSeed: number;
   attrA: number;
   attrB: number;
   attrC: number;
@@ -194,11 +256,15 @@ export const MIN_SCALE = 2e-5;
 /** Absolute floor, reached only with perturbation (deep.ts DEEP_MIN_SCALE). */
 export const MIN_SCALE_DEEP = 1e-300;
 export const MAX_SCALE = 20;
+/** Camera distance limits of the raymarched 3D family. */
+export const MIN_SCALE_3D = 0.25;
+export const MAX_SCALE_3D = 8;
 
 type View = { centerX: number; centerY: number; centerXLo: number; centerYLo: number; centerXBig: string; centerYBig: string; scale: number };
 
 export function defaultView(p: Pick<Params, 'family' | 'type' | 'julia'>): View {
   const v = (centerX: number, centerY: number, scale: number): View => ({ centerX, centerY, centerXLo: 0, centerYLo: 0, centerXBig: '', centerYBig: '', scale });
+  if (p.family === THREE_D) return v(0, 0, 1);
   if (p.family !== COMPLEX) return v(0.5, 0.5, 0.62);
   // Lyapunov: the plane of the two growth rates a, b of the logistic map, both in (0, 4].
   if (p.type === LYAPUNOV) return v(3, 3, 1);
@@ -206,6 +272,7 @@ export function defaultView(p: Pick<Params, 'family' | 'type' | 'julia'>): View 
   if (p.type === LAMBDA) return p.julia ? v(0.5, 0, 1.2) : v(1, 0, 3.2);
   if (isMagnet(p.type)) return p.julia ? v(1, 0, 2.5) : v(1.4, 0, 2.6);
   if (p.julia || isRootFinding(p.type)) return v(0, 0, 1.6);
+  if (p.type === FRACTAL_TYPES['Razionale (z² + c/z)']) return p.julia ? v(0, 0, 1.6) : v(-0.4, 0, 2.0);
   if (p.type === FRACTAL_TYPES.Phoenix) return v(-0.3, 0, 1.4);
   if (p.type === FRACTAL_TYPES['Ibrido alternato'] || p.type === FRACTAL_TYPES.Gorgo) return v(-0.5, 0, 1.5);
   if (p.type === FRACTAL_TYPES.Celtic) return v(-0.5, 0, 1.4);
@@ -248,6 +315,30 @@ export function createDefaultParams(): Params {
     orbitGamma: 0.5,
     flameSeed: 1,
     attractor: DEFAULT_ATTRACTOR,
+    shape3d: SHAPES_3D[0],
+    shapeScale: -1.5,
+    shapeIter: 10,
+    detail3d: 80,
+    pitch: 15,
+    quatCx: -0.2,
+    quatCy: 0.6,
+    quatCz: 0.2,
+    quatCw: 0.2,
+    automaton: AUTOMATA_NAMES[0],
+    caRule: 30,
+    caSteps: 100,
+    caDensity: 0.35,
+    tiling: TILING_NAMES[0],
+    tilingDepth: 6,
+    noiseMode: NOISE_MODES[0],
+    noiseOctaves: 6,
+    noiseFrequency: 3,
+    noiseLacunarity: 2,
+    noiseGain: 0.5,
+    noiseWarp: 0.7,
+    growth: GROWTH_NAMES[0],
+    growthParticles: 4000,
+    patternSeed: 42,
     attrA: ATTRACTORS[DEFAULT_ATTRACTOR].defaults[0],
     attrB: ATTRACTORS[DEFAULT_ATTRACTOR].defaults[1],
     attrC: ATTRACTORS[DEFAULT_ATTRACTOR].defaults[2],
@@ -342,11 +433,32 @@ export function sanitizeParams(p: Params): void {
   p.orbitQuality = clamp(p.orbitQuality, 1, 300);
   p.orbitGamma = clamp(p.orbitGamma, 0.1, 2);
   p.flameSeed = Math.round(clamp(p.flameSeed, 0, 999_999));
+  p.patternSeed = Math.round(clamp(p.patternSeed, 0, 999_999));
   p.attractor = oneOf(p.attractor, ORBIT_NAMES, DEFAULT_ATTRACTOR);
+  p.shape3d = oneOf(p.shape3d, SHAPES_3D, SHAPES_3D[0]);
+  p.shapeScale = clamp(p.shapeScale, -3.5, -1.2);
+  p.shapeIter = Math.round(clamp(p.shapeIter, 1, p.shape3d === 'Menger' ? 10 : 16));
+  p.detail3d = Math.round(clamp(p.detail3d, 16, 200));
+  p.pitch = clamp(p.pitch, -85, 85);
+  for (const k of ['quatCx', 'quatCy', 'quatCz', 'quatCw'] as const) p[k] = clamp(p[k], -2, 2);
+  p.automaton = oneOf(p.automaton, AUTOMATA_NAMES, AUTOMATA_NAMES[0]);
+  p.caRule = Math.round(clamp(p.caRule, 0, 255));
+  p.caSteps = Math.round(clamp(p.caSteps, 10, 500));
+  p.caDensity = clamp(p.caDensity, 0.02, 0.9);
+  p.tiling = oneOf(p.tiling, TILING_NAMES, TILING_NAMES[0]);
+  p.tilingDepth = Math.round(clamp(p.tilingDepth, 1, 8));
+  p.noiseMode = oneOf(p.noiseMode, NOISE_MODES, NOISE_MODES[0]);
+  p.noiseOctaves = Math.round(clamp(p.noiseOctaves, 1, 9));
+  p.noiseFrequency = clamp(p.noiseFrequency, 0.5, 16);
+  p.noiseLacunarity = clamp(p.noiseLacunarity, 1.2, 3);
+  p.noiseGain = clamp(p.noiseGain, 0.2, 0.8);
+  p.noiseWarp = clamp(p.noiseWarp, 0, 2);
+  p.growth = oneOf(p.growth, GROWTH_NAMES, GROWTH_NAMES[0]);
+  p.growthParticles = Math.round(clamp(p.growthParticles, 500, p.growth === 'DLA' ? 8000 : 150000));
   for (const k of ['attrA', 'attrB', 'attrC', 'attrD'] as const) p[k] = clamp(p[k], -100, 100);
   p.buddhaIter = Math.round(clamp(p.buddhaIter, 20, 20_000));
   p.buddhaMin = Math.round(clamp(p.buddhaMin, 1, p.buddhaIter));
-  p.scale = clamp(p.scale, MIN_SCALE_DEEP, MAX_SCALE);
+  p.scale = p.family === THREE_D ? clamp(p.scale, MIN_SCALE_3D, MAX_SCALE_3D) : clamp(p.scale, MIN_SCALE_DEEP, MAX_SCALE);
   p.rotation = clamp(p.rotation, -180, 180);
   p.samples = oneOf(p.samples, [1, 2, 3, 4], def.samples);
   p.resolutionScale = clamp(p.resolutionScale, 0.25, 2);

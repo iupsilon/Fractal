@@ -153,7 +153,7 @@ const PERTURBABLE: readonly number[] = [T.Mandelbrot, T['Burning Ship'], T.Trico
 /** Types whose exponent is fixed (the power slider does not apply). */
 const FIXED: readonly number[] = [T.Perpendicolare, T['Lambda (logistica)']];
 /** Types computed in emulated double precision instead (rational, non-polynomial, or z₋₁ terms). */
-const DOUBLE_FLOAT: readonly number[] = [T.Newton, T.Halley, T.Phoenix, T['Magnet I'], T['Magnet II'], T.Gorgo];
+const DOUBLE_FLOAT: readonly number[] = [T.Newton, T.Halley, T.Householder, T.Phoenix, T['Magnet I'], T['Magnet II'], T.Gorgo];
 
 const integerPower = (p: Params) => Math.abs(p.power - Math.round(p.power)) < 1e-9 && p.power >= 2 && p.power <= 8;
 

@@ -4,7 +4,7 @@ import { ATTRACTORS, randomAttractor } from './attractors';
 import { BUDDHA, isBuddha } from './buddhabrot';
 import { FLAME_RANDOM, IFS_NAMES } from './ifs';
 import { minibrotCapable } from './minibrot';
-import { COLOR_MODES, HYBRID_LETTERS, hybridSequence, COMPLEX, CURVES, FAMILIES, NATURE, ORBITS, ORBIT_NAMES, FRACTAL_TYPES, MAX_SCALE, MIN_SCALE_DEEP, LYAP_MAX, LYAPUNOV, PHOENIX, PLACES, hasPower, isRootFinding, isTranscendental, lyapSequence, type Params } from './params';
+import { COLOR_MODES, HYBRID_LETTERS, hybridSequence, COMPLEX, CURVES, FAMILIES, NATURE, ORBITS, ORBIT_NAMES, FRACTAL_TYPES, MAX_SCALE, MIN_SCALE_DEEP, MIN_SCALE_3D, MAX_SCALE_3D, LYAP_MAX, LYAPUNOV, PHOENIX, PLACES, THREE_D, AUTOMATA, TILINGS, NOISE, DLA, SHAPES_3D, AUTOMATA_NAMES, TILING_NAMES, NOISE_MODES, GROWTH_NAMES, hasPower, isRootFinding, isTranscendental, lyapSequence, type Params } from './params';
 import { PALETTES, applyPalette, randomPalette } from './palettes';
 import { currentLang, nameMap, t, valueMap } from './i18n';
 
@@ -66,7 +66,11 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     gui.add(p, 'family', valueMap(FAMILIES)).name(t('Famiglia')),
     'Piano complesso: frattali calcolati punto per punto sulla GPU. Curve: figure costruite ripetendo regole di riscrittura (L-system), comprese piante e alberi. ' +
       'Natura: felci, alberi e foglie da sistemi di funzioni iterate (IFS), disegnati col gioco del caos. ' +
-      'Orbite e attrattori: la scia di un punto che si muove per sempre senza ripetersi (attrattori strani), o le orbite del Mandelbrot (Buddhabrot).',
+      'Orbite e attrattori: la scia di un punto che si muove per sempre senza ripetersi (attrattori strani), o le orbite del Mandelbrot (Buddhabrot). ' +
+      'Frattali 3D: forme tridimensionali percorse da raggi di luce (Mandelbulb, Mandelbox, Menger, Julia dei quaternioni). ' +
+      'Automi cellulari: regole di vicinato (Regola 30, 90, 110…) e Gioco della vita. ' +
+      'Tassellature: Penrose, Apollonio e tassellature iperboliche. Rumore frattale: nuvole, montagne, turbolenza e legno. ' +
+      'Crescita: aggregazione per diffusione (DLA) ed Eden.',
   ).onChange(() => {
     actions.resetView();
     refresh();
@@ -211,6 +215,122 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     'Curva della luminosità: bassa = anche le zone rade si vedono, alta = risaltano solo le più dense.',
   );
 
+  // --- 3D fractals -------------------------------------------------------
+  const fShape3D = gui.addFolder(t('Frattale 3D'));
+  tip(
+    fShape3D.add(p, 'shape3d', nameMap(SHAPES_3D)).name(t('Forma')),
+    'Mandelbulb, Mandelbox, Menger e Julia dei quaternioni: forme tridimensionali percorse da raggi di luce. Trascina per orbitare, rotella per avvicinarti.',
+  ).onChange(() => {
+    actions.resetView();
+    refresh();
+  });
+  const shapeScaleCtl = tip(
+    fShape3D.add(p, 'shapeScale', -3.5, -1.2, 0.01).name(t('Scala Mandelbox')),
+    'Parametro di scala della Mandelbox: valori vicini a −1,5 danno la forma classica, altri creano pieghe e torri.',
+  );
+  const shapeIterCtl = tip(
+    fShape3D.add(p, 'shapeIter', 1, 16, 1).name(t('Iterazioni forma')),
+    'Quante volte si ripete la formula della distanza: più iterazioni = più dettagli, ma più lento.',
+  );
+  tip(
+    fShape3D.add(p, 'detail3d', 16, 200, 1).name(t('Passi ray marching')),
+    'Passi massimi del raggio che cerca la superficie: più passi = contorni più precisi, ma più lento.',
+  );
+  tip(
+    fShape3D.add(p, 'pitch', -85, 85, 1).name(t('Inclinazione °')),
+    'Altezza della telecamera: 0 = orizzonte, 90 = dall’alto.',
+  );
+  const quatCtls = [
+    ['quatCx', 'c x'],
+    ['quatCy', 'c y'],
+    ['quatCz', 'c z'],
+    ['quatCw', 'c w'],
+  ].map(([key, label]) =>
+    tip(
+      fShape3D.add(p, key as 'quatCx' | 'quatCy' | 'quatCz' | 'quatCw', -2, 2, 0.001).name(label),
+      'Costante quaternione c = x + yi + zj + wk della Julia a 4 dimensioni: piccoli cambi trasformano la forma.',
+    ),
+  );
+
+  // --- Cellular automata -------------------------------------------------
+  const fAutomata = gui.addFolder(t('Automi cellulari'));
+  tip(
+    fAutomata.add(p, 'automaton', nameMap(AUTOMATA_NAMES)).name(t('Sistema')),
+    'Regole elementari: ogni riga nasce dalla precedente con una regola di 8 vicinati (Regola 30, 90, 110…). Gioco della vita e HighLife: griglia 2D che evolve nel tempo.',
+  ).onChange(() => {
+    actions.resetView();
+    refresh();
+  });
+  const caRuleCtl = tip(
+    fAutomata.add(p, 'caRule', 0, 255, 1).name(t('Regola CA')),
+    'Numero della regola elementare (0…255), usato con “Regola personalizzata”.',
+  );
+  const caStepsCtl = tip(
+    fAutomata.add(p, 'caSteps', 10, 500, 1).name(t('Generazioni')),
+    'Quante generazioni simulare per il Gioco della vita e HighLife.',
+  );
+  const caDensityCtl = tip(
+    fAutomata.add(p, 'caDensity', 0.02, 0.9, 0.01).name(t('Densità iniziale')),
+    'Probabilità che una cella sia viva all’inizio della simulazione Life.',
+  );
+  tip(
+    fAutomata.add(p, 'patternSeed', 0, 999_999, 1).name(t('Seme')),
+    'Seme del generatore casuale: lo stesso seme dà sempre la stessa configurazione iniziale.',
+  );
+
+  // --- Tilings and geometry ----------------------------------------------
+  const fTilings = gui.addFolder(t('Tassellature'));
+  tip(
+    fTilings.add(p, 'tiling', nameMap(TILING_NAMES)).name(t('Tassellatura')),
+    'Penrose P3: rombi aperiodici dal pentagriglia. Apollonio: pacchetti di cerchi tangenti. Iperbolica: tassellatura regolare {p,q} nel disco di Poincaré.',
+  ).onChange(() => {
+    actions.resetView();
+    refresh();
+  });
+  tip(
+    fTilings.add(p, 'tilingDepth', 1, 8, 1).name(t('Livello di dettaglio')),
+    'Profondità della costruzione: più livelli = più rombi, cerchi o tessere.',
+  );
+  tip(fTilings.add(p, 'lineWidth', 0.02, 1, 0.01).name(t('Spessore')), 'Spessore dei lati delle tassellature iperboliche.');
+  tip(fTilings.add(p, 'glow').name(t('Alone')), 'Disegna un alone morbido attorno ai lati.');
+
+  // --- Fractal noise ------------------------------------------------------
+  const fNoise = gui.addFolder(t('Rumore frattale'));
+  const noiseModeCtl = tip(
+    fNoise.add(p, 'noiseMode', nameMap(NOISE_MODES)).name(t('Modalità rumore')),
+    'Nuvole: fBm classico. Montagne: creste appuntite. Turbolenza: somma di rumore assoluto. Dominio deformato: il rumore piega le proprie coordinate. Vene di legno: anelli disturbati dalla turbolenza.',
+  ).onChange(() => refresh());
+  const noiseWarpCtl = tip(
+    fNoise.add(p, 'noiseWarp', 0, 2, 0.01).name(t('Deformazione')),
+    'Intensità della deformazione del dominio o delle vene di legno.',
+  );
+  tip(fNoise.add(p, 'noiseOctaves', 1, 9, 1).name(t('Ottave')), 'Numero di strati di rumore: più ottave = più dettagli fini.');
+  tip(fNoise.add(p, 'noiseFrequency', 0.5, 16, 0.1).name(t('Frequenza')), 'Quante strutture entrano nella vista: più alta = dettagli più piccoli.');
+  tip(fNoise.add(p, 'noiseLacunarity', 1.2, 3, 0.01).name(t('Lacunarità')), 'Di quanto cresce la frequenza a ogni ottava.');
+  tip(fNoise.add(p, 'noiseGain', 0.2, 0.8, 0.01).name(t('Guadagno')), 'Quanto pesa ogni ottava rispetto alla precedente.');
+  tip(
+    fNoise.add(p, 'patternSeed', 0, 999_999, 1).name(t('Seme')),
+    'Seme del rumore: lo stesso seme dà sempre la stessa immagine.',
+  );
+
+  // --- Growth models ------------------------------------------------------
+  const fGrowth = gui.addFolder(t('Crescita'));
+  tip(
+    fGrowth.add(p, 'growth', nameMap(GROWTH_NAMES)).name(t('Modello di crescita')),
+    'DLA: particelle che camminano a caso e si attaccano al primo contatto (aggregato frastagliato, dimensione ≈ 1,71). Eden: crescita compatta a partire da un seme.',
+  ).onChange(() => {
+    actions.resetView();
+    refresh();
+  });
+  const growthParticlesCtl = tip(
+    fGrowth.add(p, 'growthParticles', 500, 150_000, 500).name(t('Particelle')),
+    'Quante particelle o celle far crescere: più alte = cluster più grande, ma più lento.',
+  );
+  tip(
+    fGrowth.add(p, 'patternSeed', 0, 999_999, 1).name(t('Seme')),
+    'Seme del generatore casuale della crescita.',
+  );
+
   // --- Fractal -----------------------------------------------------------
   const typeState = { prev: p.type };
   const fFractal = gui.addFolder(t('Frattale'));
@@ -222,7 +342,8 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
       'i punti che convergono a 1 sono colorati per velocità, neri quelli che non convergono né fuggono. Halley è come Newton ma converge più in fretta: bacini diversi. ' +
       'Ibrido alternato cambia formula a ogni passo seguendo una sequenza di lettere. Gorgo ruota z di un angolo proporzionale a |z| prima di ogni passo. ' +
       'Seno, Coseno ed Esponenziale usano funzioni trascendenti al posto delle potenze: spirali e “capelli” infiniti. ' +
-      'Lyapunov colora il piano di due tassi di crescita a, b della mappa logistica: zone ordinate a colori, caos scuro.',
+      'Lyapunov colora il piano di due tassi di crescita a, b della mappa logistica: zone ordinate a colori, caos scuro. ' +
+      'Razionale combina z^p con c/z: una mappa razionale con un polo nell’origine. Householder è un metodo di Newton di ordine 4 per z^d − 1: bacini ancora più netti.',
   ).onChange(() => {
     if (isRootFinding(p.type)) p.power = Math.max(3, Math.round(p.power));
     // Phoenix switched Julia on by itself: switch it back off when leaving it, or the
@@ -352,7 +473,7 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     .name(t('Palette casuale'));
   tip(fColor.add(p, 'colorFreq', 0.05, 4, 0.01).name(t('Ripetizioni colori')), 'Quante volte la palette si ripete.');
   tip(fColor.add(p, 'colorOffset', 0, 1, 0.001).name(t('Spostamento colori')), 'Fa scorrere la palette.');
-  tip(
+  const cycleSpeedCtl = tip(
     fColor.add(p, 'cycleSpeed', -1, 1, 0.01).name(t('Animazione')),
     'Fa scorrere i colori nel tempo. 0 = ferma. Esc mette in pausa.',
   );
@@ -402,9 +523,9 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
 
   // --- View --------------------------------------------------------------
   const fView = gui.addFolder(t('Vista')).close();
-  fView.add(p, 'centerX').name(t('Centro x'));
-  fView.add(p, 'centerY').name(t('Centro y'));
-  tip(fView.add(p, 'scale', MIN_SCALE_DEEP, MAX_SCALE).name(t('Scala')), 'Metà dell’altezza visibile: più piccola = più zoom.');
+  const centerXCtl = fView.add(p, 'centerX').name(t('Centro x'));
+  const centerYCtl = fView.add(p, 'centerY').name(t('Centro y'));
+  const scaleCtl = tip(fView.add(p, 'scale', MIN_SCALE_DEEP, MAX_SCALE).name(t('Scala')), 'Metà dell’altezza visibile: più piccola = più zoom.');
   fView.add(p, 'rotation', -180, 180, 0.1).name(t('Rotazione °'));
   const samplesCtl = tip(
     fView.add(p, 'samples', valueMap({ '1 (veloce)': 1, '2×2 (4× più lento)': 2, '3×3 (9×)': 3, '4×4 (16×)': 4 })).name(t('Antialiasing')),
@@ -466,6 +587,37 @@ export function buildGui(p: Params, actions: GuiActions): ParamsGui {
     fCurve.show(curves);
     fNature.show(p.family === NATURE);
     fOrbits.show(p.family === ORBITS);
+    fShape3D.show(p.family === THREE_D);
+    if (p.shape3d === 'Menger' && p.shapeIter > 10) p.shapeIter = 10;
+    shapeIterCtl.max(p.shape3d === 'Menger' ? 10 : 16).updateDisplay();
+    shapeScaleCtl.show(p.shape3d === 'Mandelbox');
+    quatCtls.forEach((c) => {
+      c.show(p.shape3d === 'Julia dei quaternioni');
+    });
+    fAutomata.show(p.family === AUTOMATA);
+    caRuleCtl.show(p.automaton === 'Regola personalizzata');
+    const life = p.automaton === 'Gioco della vita' || p.automaton === 'HighLife';
+    caStepsCtl.show(life);
+    caDensityCtl.show(life);
+    fTilings.show(p.family === TILINGS);
+    fNoise.show(p.family === NOISE);
+    noiseWarpCtl.show(p.noiseMode === 'Dominio deformato' || p.noiseMode === 'Vene di legno');
+    fGrowth.show(p.family === DLA);
+    if (p.growth === 'DLA' && p.growthParticles > 8000) p.growthParticles = 8000;
+    growthParticlesCtl.max(p.growth === 'DLA' ? 8000 : 150_000).updateDisplay();
+    noiseModeCtl.updateDisplay();
+    cycleSpeedCtl.show(p.family === COMPLEX || p.family === CURVES || p.family === NATURE || p.family === ORBITS);
+    centerXCtl.show(p.family !== THREE_D);
+    centerYCtl.show(p.family !== THREE_D);
+    scaleCtl
+      .min(p.family === THREE_D ? MIN_SCALE_3D : MIN_SCALE_DEEP)
+      .max(p.family === THREE_D ? MAX_SCALE_3D : MAX_SCALE)
+      .updateDisplay();
+    scaleCtl.domElement.title = t(
+      p.family === THREE_D
+        ? 'Distanza della telecamera dal frattale: più piccola = più vicina.'
+        : 'Metà dell’altezza visibile: più piccola = più zoom.',
+    );
     const attr = ATTRACTORS[p.attractor];
     const buddha = isBuddha(p.attractor);
     attrCtls.forEach((c, i) => {

@@ -1,5 +1,5 @@
 import { DF_MIN_SCALE, deepCapable, deepMinScale, doubleFloatCapable, moveCenter } from './deep';
-import { COMPLEX, LYAPUNOV, MAX_SCALE, MIN_SCALE, type Params } from './params';
+import { COMPLEX, LYAPUNOV, MAX_SCALE, MAX_SCALE_3D, MIN_SCALE, MIN_SCALE_3D, THREE_D, type Params } from './params';
 
 export interface InteractionHooks {
   /** A new pan/zoom gesture starts: the place to snapshot the view for undo. */
@@ -44,12 +44,28 @@ export const LYAP_MIN_SCALE = 2e-4;
 
 /** Zoom floor for these params: perturbation and double-float go deeper than plain float32. */
 export const minScale = (p: Params) =>
-  deepCapable(p) ? deepMinScale(p) : doubleFloatCapable(p) ? DF_MIN_SCALE : p.family === COMPLEX && p.type === LYAPUNOV ? LYAP_MIN_SCALE : MIN_SCALE;
+  p.family === THREE_D
+    ? MIN_SCALE_3D
+    : deepCapable(p)
+      ? deepMinScale(p)
+      : doubleFloatCapable(p)
+        ? DF_MIN_SCALE
+        : p.family === COMPLEX && p.type === LYAPUNOV
+          ? LYAP_MIN_SCALE
+          : MIN_SCALE;
 
 export function attachInteraction(canvas: HTMLCanvasElement, p: Params, hooks: InteractionHooks): void {
   // A burst of wheel events counts as one gesture.
   let lastWheel = 0;
   const zoomAt = (clientX: number, clientY: number, factor: number) => {
+    if (p.family === THREE_D) {
+      // 3D: scale is the camera distance (orbit around the origin).
+      const next = Math.min(MAX_SCALE_3D, Math.max(MIN_SCALE_3D, p.scale * factor));
+      if (next === p.scale) return;
+      p.scale = next;
+      hooks.onViewChange();
+      return;
+    }
     // With the kaleidoscope the image is mirrored around the centre: zooming towards the cursor
     // would re-centre the fold somewhere else, so zoom about the centre instead.
     const [ox, oy] = p.kaleido > 1 && p.family === COMPLEX ? [0, 0] : screenOffset(p, canvas, clientX, clientY);
@@ -105,6 +121,15 @@ export function attachInteraction(canvas: HTMLCanvasElement, p: Params, hooks: I
 
     if (pointers.size === 1) {
       if (cur.x === prev.x && cur.y === prev.y) return;
+      if (p.family === THREE_D) {
+        // 3D orbit camera: drag horizontally = yaw, vertically = elevation.
+        const wrap = (deg: number) => ((((deg + 180) % 360) + 360) % 360) - 180;
+        p.rotation = wrap(p.rotation - (cur.x - prev.x) * 0.35);
+        p.pitch = Math.min(85, Math.max(-85, p.pitch + (cur.y - prev.y) * 0.35));
+        pointers.set(e.pointerId, cur);
+        hooks.onViewChange();
+        return;
+      }
       const h = canvas.getBoundingClientRect().height;
       const dx = (-(cur.x - prev.x) / h) * 2 * p.scale;
       const dy = ((cur.y - prev.y) / h) * 2 * p.scale;

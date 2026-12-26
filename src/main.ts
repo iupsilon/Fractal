@@ -1,5 +1,8 @@
 import './style.css';
 import { CurveJob, clearCurveCanvas, drawCurveSegments } from './curveRenderer';
+import { Fractal3D, Fractal3DJob, cameraDistance3D, render3DToCanvas } from './fractal3d';
+import { BaseCanvasJob } from './canvasJob';
+import { makeCanvasJob } from './canvasJobs';
 import { CURVE_DEFS, buildCurve, clampDepth } from './curves';
 import { ATTRACTORS, AttractorJob, attractorPoints, attractorShape, attrParams } from './attractors';
 import { isBuddha } from './buddhabrot';
@@ -23,10 +26,16 @@ import { DEEP_FRAC_MIN_SCALE, DF_MIN_SCALE, bitsFor, centerFixed, effectiveIter,
 import { toDecimal } from './fixed';
 import { LYAP_MIN_SCALE, attachInteraction, minScale } from './interaction';
 import {
+  AUTOMATA,
   COMPLEX,
   CURVES,
+  DLA,
   NATURE,
+  NOISE,
   ORBITS,
+  THREE_D,
+  TILINGS,
+  isCanvasFamily,
   isDensity,
   FRACTAL_TYPES,
   MIN_SCALE,
@@ -54,6 +63,7 @@ const NO_ATTRACTOR = t('Con questi parametri il punto cade in un punto fisso, in
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 const canvas = $<HTMLCanvasElement>('#view');
 const curveCanvas = $<HTMLCanvasElement>('#curve');
+const view3d = $<HTMLCanvasElement>('#view3d');
 const curveCtx = curveCanvas.getContext('2d')!;
 const hud = $<HTMLDivElement>('#hud');
 const toolbar = $<HTMLDivElement>('#toolbar');
@@ -98,6 +108,7 @@ let guide: RenderTarget;
 /** View job whose preview is in `guide` (null: none yet, or the job has no preview pass). */
 let guideJob: RenderJob | null = null;
 let pacer: GpuPacer;
+let renderer3d: Fractal3D | null = null;
 function initGpu(): void {
   renderer = new Renderer(canvas);
   view = renderer.createTarget(Math.max(1, canvas.width), Math.max(1, canvas.height));
@@ -111,6 +122,12 @@ try {
 } catch (e) {
   showFatal(e);
   throw e;
+}
+
+/** Creates the 3D renderer lazily, so a failure there does not break the 2D families. */
+function ensure3D(): Fractal3D {
+  if (!renderer3d) renderer3d = new Fractal3D(view3d);
+  return renderer3d;
 }
 
 // --- Params, undo history, persistence ----------------------------------
@@ -205,7 +222,7 @@ function undo(): void {
 // Complex family: RenderJob tiles into `view`, paced by GpuPacer. Curves: CurveJob draws
 // on the 2D canvas; IFS: IfsJob plays the chaos game into a histogram shown on the same
 // canvas. Any change replaces the job; Esc pauses it (and colour cycling).
-type ViewJob = RenderJob | CurveJob | DensityJob;
+type ViewJob = RenderJob | CurveJob | DensityJob | BaseCanvasJob | Fractal3DJob;
 let viewJob: ViewJob | null = null;
 /** Last job that ran to completion: what a save during colour cycling refers to. */
 let lastDone: ViewJob | null = null;
@@ -221,6 +238,7 @@ let colorShift = 0;
 let lastCycleStep = performance.now();
 let contextLost = false;
 let contextLosses = 0;
+let context3dLost = false;
 let warnedPrecision = false;
 /** Curve + depth last drawn: the construction is animated only when they change. */
 let lastCurveKey = '';
@@ -256,7 +274,21 @@ function startViewJob(paused = false): void {
   jobPhase = breathPhase;
   restartPending = false;
 
-  if (params.family === CURVES) {
+  if (params.family === THREE_D) {
+    if (context3dLost) {
+      viewJob = null;
+      if (!restore3dTimer) {
+        toast(t('La GPU si è resettata: ripristino del frattale 3D in corso…'), 'error');
+        arm3dRestoreTimeout();
+      }
+    } else {
+      ensure3D();
+      viewJob = new Fractal3DJob(snapshot, colorShift);
+    }
+  } else if (isCanvasFamily(params.family)) {
+    viewJob = makeCanvasJob(snapshot, colorShift, curveCanvas.width, curveCanvas.height)!;
+    curveCanvasCleared = false;
+  } else if (params.family === CURVES) {
     const def = CURVE_DEFS[params.curve];
     const depth = clampDepth(def, params.curveDepth);
     const key = `${params.curve}@${depth}`;
@@ -293,12 +325,15 @@ function startViewJob(paused = false): void {
     offscreenJob = breathing() && !animationPaused;
   }
   previewPass = false;
-  if (paused) viewJob.paused = true;
+  if (paused && viewJob) viewJob.paused = true;
   // A replaced point-cloud job hands its workers over (a finished one shares only its histogram).
   if (prev instanceof DensityJob && prev !== viewJob) prev.dispose();
+  if (prev instanceof BaseCanvasJob && prev !== viewJob) prev.dispose();
 }
 
-const cycling = () => params.cycleSpeed !== 0;
+// Colour cycling re-colours a finished job; CPU canvas families would replay their simulation.
+const cycling = () =>
+  params.cycleSpeed !== 0 && (params.family === COMPLEX || params.family === CURVES || isDensity(params.family));
 /** Julia that breathes: the constant c circles around (juliaCx, juliaCy), one frame per render. */
 const breathing = () => params.breathe && params.julia && params.family === COMPLEX && params.type !== FRACTAL_TYPES.Lyapunov;
 const animating = () => cycling() || breathing();
@@ -332,6 +367,10 @@ function liveParams(): Params {
 const viewRunning = () => !!viewJob && !viewJob.done && !viewJob.paused;
 
 function stop(): void {
+  if (canvasExport) {
+    canvasExport.cancelled = true;
+    return;
+  }
   if (ifsExport) {
     ifsExport.cancelled = true;
     return;
@@ -370,11 +409,14 @@ function resume(): void {
   lastCycleStep = performance.now();
 }
 
-const canStop = () => !!ifsExport || !!exportJob || !!videoJob || !!analysis || viewRunning() || (animating() && !animationPaused);
+const canStop = () => !!canvasExport || !!ifsExport || !!exportJob || !!videoJob || !!analysis || viewRunning() || (animating() && !animationPaused);
 const canResume = () => (!!viewJob && viewJob.paused && !viewJob.done) || (animating() && animationPaused);
 
 function showFamily(): void {
-  curveCanvas.hidden = params.family === COMPLEX;
+  const is3 = params.family === THREE_D;
+  canvas.hidden = is3;
+  curveCanvas.hidden = params.family === COMPLEX || is3;
+  view3d.hidden = !is3;
 }
 
 // --- UI -----------------------------------------------------------------
@@ -507,18 +549,19 @@ function resetAll(): void {
 
 function resetView(): void {
   Object.assign(params, defaultView(params), { rotation: 0 });
+  if (params.family === THREE_D) params.pitch = 15;
   ui.refresh();
   showFamily();
   invalidate();
 }
 
-attachInteraction(canvas, params, {
+const interactionHooks = {
   onGestureStart: commit,
   onViewChange: () => {
     ui.refresh();
     invalidate();
   },
-  onPickJulia: (x, y) => {
+  onPickJulia: (x: number, y: number) => {
     // Lyapunov has no Julia sets: its plane is two real growth rates.
     if (params.family !== COMPLEX || params.type === FRACTAL_TYPES.Lyapunov) return;
     commit();
@@ -527,7 +570,9 @@ attachInteraction(canvas, params, {
     params.julia = true;
     resetView();
   },
-});
+};
+attachInteraction(canvas, params, interactionHooks);
+attachInteraction(view3d, params, interactionHooks);
 
 const store = new GalleryStore();
 const gallery = new GalleryView($('#gallery'), store, {
@@ -665,22 +710,28 @@ let curveCanvasCleared = false;
 
 function resize(): void {
   const dpr = window.devicePixelRatio * params.resolutionScale;
-  let w = Math.max(1, Math.round(canvas.clientWidth * dpr));
-  let h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+  const cw = canvas.clientWidth || window.innerWidth;
+  const ch = canvas.clientHeight || window.innerHeight;
+  let w = Math.max(1, Math.round(cw * dpr));
+  let h = Math.max(1, Math.round(ch * dpr));
   // Same factor on both sides: keeps the aspect ratio, so pixel→complex mapping stays exact.
   const k = Math.min(1, renderer.maxSize / w, renderer.maxSize / h);
   w = Math.max(1, Math.floor(w * k));
   h = Math.max(1, Math.floor(h * k));
-  if (canvas.width !== w || canvas.height !== h) {
+  if (canvas.width !== w || canvas.height !== h || view3d.width !== w || view3d.height !== h) {
     canvas.width = w;
     canvas.height = h;
     curveCanvas.width = w;
     curveCanvas.height = h;
+    view3d.width = w;
+    view3d.height = h;
     curveCanvasCleared = true;
     renderer.resizeTarget(view, w, h);
     renderer.resizeTarget(back, w, h);
     renderer.resizeTarget(guide, w, h);
     if (viewJob instanceof DensityJob) viewJob.dispose();
+    if (viewJob instanceof BaseCanvasJob) viewJob.dispose();
+    if (viewJob instanceof Fractal3DJob) viewJob.dispose();
     viewJob = null; // old image no longer matches the buffer: no reprojection
     invalidate(false);
   }
@@ -734,6 +785,40 @@ canvas.addEventListener('webglcontextrestored', () => {
   }
 });
 
+// 3D canvas context loss: rebuild the renderer when the browser restores it.
+let restore3dTimer = 0;
+function arm3dRestoreTimeout(): void {
+  clearTimeout(restore3dTimer);
+  restore3dTimer = window.setTimeout(() => {
+    restore3dTimer = 0;
+    if (context3dLost) {
+      showFatal(t('La GPU 3D non è stata ripristinata. Ricarica la pagina e riduci passi o iterazioni 3D.'));
+    }
+  }, 8000);
+}
+view3d.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+  context3dLost = true;
+  renderer3d = null;
+  if (viewJob instanceof Fractal3DJob) viewJob = null;
+  if (params.family === THREE_D) {
+    toast(t('La GPU si è resettata: ripristino del frattale 3D in corso…'), 'error');
+    arm3dRestoreTimeout();
+  }
+});
+view3d.addEventListener('webglcontextrestored', () => {
+  clearTimeout(restore3dTimer);
+  restore3dTimer = 0;
+  context3dLost = false;
+  if (params.family !== THREE_D) return;
+  try {
+    ensure3D();
+    startViewJob();
+  } catch (e) {
+    toastError(e);
+  }
+});
+
 // --- Frame loop ---------------------------------------------------------
 function frame(now: number): void {
   requestAnimationFrame(frame);
@@ -762,6 +847,12 @@ function step(now: number): void {
     if (viewJob.done) onViewDone(viewJob);
   } else if (viewJob instanceof DensityJob && viewRunning()) {
     viewJob.step(curveCtx, 12);
+    if (viewJob.done) onViewDone(viewJob);
+  } else if (viewJob instanceof BaseCanvasJob && viewRunning()) {
+    viewJob.step(curveCtx, 12);
+    if (viewJob.done) onViewDone(viewJob);
+  } else if (viewJob instanceof Fractal3DJob && viewRunning() && renderer3d) {
+    viewJob.step(renderer3d);
     if (viewJob.done) onViewDone(viewJob);
   }
 
@@ -879,6 +970,11 @@ function updateStatus(): void {
       mb,
     });
     live = t('Video in corso');
+  } else if (canvasExport) {
+    value = canvasExport.progress;
+    state = 'export';
+    text = t('Esportazione {w}×{h}: {pct}% · Esc annulla', { w: canvasExport.w, h: canvasExport.h, pct: Math.floor(value * 100) });
+    live = t('Esportazione in corso');
   } else if (ifsExport) {
     value = ifsExport.progress;
     state = 'export';
@@ -905,6 +1001,8 @@ function updateStatus(): void {
   }
   if (viewJob instanceof CurveJob) text += ` · ${viewJob.path.drawn.toLocaleString(currentLang())} ${t('segmenti')}`;
   if (viewJob instanceof DensityJob) text += ` · ${(viewJob.points / 1e6).toLocaleString(currentLang(), { maximumFractionDigits: 1 })} M ${t('punti')}`;
+  if (viewJob instanceof BaseCanvasJob && viewJob.info) text += ` · ${viewJob.info}`;
+  if (viewJob instanceof Fractal3DJob && viewJob.info) text += ` · ${viewJob.info}`;
   const iters = effectiveIter(params);
   const cost = relativeCost(params, canvas.width * canvas.height, iters);
   if (cost > 20 && state !== 'export') text += t(' · calcolo ×{cost} più pesante della vista iniziale', { cost: Math.round(cost) });
@@ -930,7 +1028,7 @@ function updateStatus(): void {
   btnExport.title = t('Calcola e scarica un PNG {w}×{h} (E)', { w: canvas.width * params.exportScale, h: canvas.height * params.exportScale });
 
   const floor = minScale(params);
-  if (!curves && params.scale <= floor * 1.01 && !warnedPrecision) {
+  if (params.family === COMPLEX && params.scale <= floor * 1.01 && !warnedPrecision) {
     warnedPrecision = true;
     toast(
       floor === MIN_SCALE || floor === LYAP_MIN_SCALE
@@ -943,18 +1041,22 @@ function updateStatus(): void {
             ? t('Zoom massimo con esponente non intero raggiunto (×10²⁸). Con esponente intero si arriva a ×10³⁰⁰.')
             : t('Zoom massimo raggiunto (×10³⁰⁰).'),
     );
-  } else if (params.scale > floor * 1.5) {
+  } else if (params.family === COMPLEX && params.scale > floor * 1.5) {
     warnedPrecision = false;
   }
 
   const zoom = 1 / params.scale;
   const digits = Math.min(16, Math.max(6, Math.ceil(-Math.log10(params.scale)) + 3));
   const deep = curves ? '' : isDeep(params) ? ` · ${t('zoom profondo')}` : isDoubleFloat(params) ? ` · ${t('doppia precisione')}` : '';
+  const viewText =
+    params.family === THREE_D
+      ? `${t('orbita')} ${params.rotation.toFixed(0)}° / ${params.pitch.toFixed(0)}° · ${t('distanza')} ${cameraDistance3D(params).toFixed(2)}`
+      : `${t('centro')} ${(params.centerX + params.centerXLo).toFixed(digits)}, ${(params.centerY + params.centerYLo).toFixed(digits)} · ` +
+        `zoom ×${zoom < 1000 ? zoom.toFixed(2) : zoom.toExponential(2)}`;
   setText(
     'hud',
     hud,
-    `${t('centro')} ${(params.centerX + params.centerXLo).toFixed(digits)}, ${(params.centerY + params.centerYLo).toFixed(digits)} · ` +
-      `zoom ×${zoom < 1000 ? zoom.toFixed(2) : zoom.toExponential(2)}` +
+    `${viewText}` +
       (curves ? '' : ` · ${iters.toLocaleString(currentLang())} ${t('iterazioni')}${deep}`) +
       ` · ${canvas.width}×${canvas.height}`,
   );
@@ -971,6 +1073,11 @@ let shownCurveDim = '';
 function curveDimKey(): string {
   if (params.family === NATURE) return `ifs:${params.ifs}${params.ifs === FLAME_RANDOM ? `#${params.flameSeed}` : ''}`;
   if (params.family === ORBITS) return `orbit:${params.attractor}:${[params.attrA, params.attrB, params.attrC, params.attrD].join()}`;
+  if (params.family === THREE_D) return `3d:${params.shape3d}:${params.shapeIter}`;
+  if (params.family === AUTOMATA) return `ca:${params.automaton}:${params.caRule}:${params.patternSeed}:${params.caSteps}:${params.caDensity}`;
+  if (params.family === TILINGS) return `tiling:${params.tiling}:${params.tilingDepth}`;
+  if (params.family === NOISE) return `noise:${params.noiseMode}:${params.patternSeed}:${params.noiseOctaves}:${params.noiseFrequency}`;
+  if (params.family === DLA) return `dla:${params.growth}:${params.growthParticles}:${params.patternSeed}`;
   return `${params.curve}@${clampDepth(CURVE_DEFS[params.curve], params.curveDepth)}`;
 }
 
@@ -1016,6 +1123,37 @@ function cpuDimension(p: Params): DimensionResult {
       ),
       def.dimension,
       t(def.dimensionNote),
+    );
+  }
+  if (p.family === THREE_D) {
+    throw new Error(
+      t(
+        'La box-counting misura figure piane: per i frattali 3D non è definita in questo modo. Passa a una famiglia piana (per esempio il piano complesso) per una stima.',
+      ),
+    );
+  }
+  if (p.family === AUTOMATA) {
+    throw new Error(
+      t(
+        'Gli automi cellulari non hanno un bordo geometrico da box-counting: la dimensione dipende dalla regola e non è una curva nel piano. Usa il piano complesso o una curva per una stima.',
+      ),
+    );
+  }
+  if (p.family === TILINGS) {
+    throw new Error(
+      t(
+        'Le tassellature riempiono il piano (o un disco): la loro dimensione è 2 (Apollonio: circa 1,3057). Per una stima numerica usa curve o piano complesso.',
+      ),
+    );
+  }
+  if (p.family === NOISE) {
+    throw new Error(t('Il rumore frattale è un campo di valori, non un insieme: il box-counting del bordo non si applica.'));
+  }
+  if (p.family === DLA) {
+    throw new Error(
+      t(
+        'Per DLA ed Eden il box-counting richiederebbe di ricostruire l’aggregato: la dimensione tipica del DLA in 2D è circa 1,71. Passa a curve o piano complesso per una stima numerica.',
+      ),
     );
   }
   const def = CURVE_DEFS[p.curve];
@@ -1106,7 +1244,7 @@ function finishAnalysis(a: { job: RenderJob; target: RenderTarget }): void {
   let note: string;
   if (isRootFinding(p.type))
     note = t('Bordo tra i bacini di {name}: non esiste una formula semplice per la dimensione.', {
-      name: p.type === NEWTON ? 'Newton' : 'Halley',
+      name: p.type === NEWTON ? 'Newton' : p.type === FRACTAL_TYPES.Halley ? 'Halley' : 'Householder',
     });
   else if (p.type === FRACTAL_TYPES.Mandelbrot && !p.julia && p.power === 2) {
     theoretical = 2;
@@ -1162,6 +1300,13 @@ async function addToGallery(src: HTMLCanvasElement, blob: Blob, p: Params, shift
 }
 
 function snapshotView(): HTMLCanvasElement {
+  if (params.family === THREE_D) {
+    const c = document.createElement('canvas');
+    c.width = view3d.width;
+    c.height = view3d.height;
+    c.getContext('2d')!.drawImage(view3d, 0, 0);
+    return c;
+  }
   if (params.family !== COMPLEX) {
     const c = document.createElement('canvas');
     c.width = curveCanvas.width;
@@ -1201,10 +1346,18 @@ function startExport(p: Params, shift: number, baseW: number, baseH: number): vo
     toast(t('Esportazione già in corso'));
     return;
   }
-  const w = baseW * params.exportScale;
-  const h = baseH * params.exportScale;
+  const w = baseW * p.exportScale;
+  const h = baseH * p.exportScale;
   if (w * h > MAX_EXPORT_PIXELS || Math.max(w, h) > MAX_EXPORT_SIDE) {
     toast(t('{w}×{h} è troppo grande: scegli una dimensione minore o riduci la risoluzione.', { w, h }), 'error');
+    return;
+  }
+  if (p.family === THREE_D) {
+    void export3D(structuredClone(p), shift, w, h);
+    return;
+  }
+  if (isCanvasFamily(p.family)) {
+    void exportCanvasFamily(structuredClone(p), shift, w, h);
     return;
   }
   if (p.family === CURVES) {
@@ -1246,6 +1399,72 @@ async function exportCurve(p: Params, shift: number, w: number, h: number): Prom
     toastError(e);
   } finally {
     encoding = false;
+  }
+}
+
+/** 3D export: renders the target size in tiles on a temporary WebGL2 context (cancellable). */
+async function export3D(p: Params, shift: number, w: number, h: number): Promise<void> {
+  encoding = true;
+  canvasExport = { cancelled: false, progress: 0, w, h };
+  const run = canvasExport;
+  toast(t('Disegno {w}×{h}…', { w, h }));
+  await new Promise((r) => setTimeout(r, 30));
+  try {
+    const out = await render3DToCanvas(p, shift, w, h, {
+      cancelled: () => run.cancelled,
+      onProgress: (progress) => {
+        run.progress = progress;
+      },
+    });
+    if (!out) {
+      toast(t('Esportazione annullata'));
+      return;
+    }
+    await deliver(out, p, shift);
+  } catch (e) {
+    toastError(e);
+  } finally {
+    encoding = false;
+    canvasExport = null;
+  }
+}
+
+/** Running 2D canvas export (Esc sets `cancelled`). */
+let canvasExport: { cancelled: boolean; progress: number; w: number; h: number } | null = null;
+
+/** Automata, tilings, noise and growth: replay the CPU job at the target size in slices. */
+async function exportCanvasFamily(p: Params, shift: number, w: number, h: number): Promise<void> {
+  encoding = true;
+  canvasExport = { cancelled: false, progress: 0, w, h };
+  const run = canvasExport;
+  let job: BaseCanvasJob | null = null;
+  try {
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const ctx = out.getContext('2d');
+    if (!ctx) throw new Error(t('Il browser non riesce a creare un’immagine {w}×{h}.', { w, h }));
+    job = makeCanvasJob(p, shift, w, h);
+    if (!job) throw new Error(t('Famiglia non supportata per l’esportazione.'));
+    let shownPct = -1;
+    while (!job.done) {
+      if (run.cancelled) return toast(t('Esportazione annullata'));
+      job.step(ctx, 30);
+      run.progress = job.progress;
+      const pct = Math.floor(job.progress * 100);
+      if (pct !== shownPct) {
+        shownPct = pct;
+        toast(t('Disegno {w}×{h}: {pct}% · Esc annulla', { w, h, pct }));
+      }
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    await deliver(out, p, shift);
+  } catch (e) {
+    toastError(e);
+  } finally {
+    job?.dispose();
+    encoding = false;
+    canvasExport = null;
   }
 }
 

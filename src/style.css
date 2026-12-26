@@ -45,6 +45,20 @@ body {
   pointer-events: none;
 }
 
+#view3d {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  display: block;
+  cursor: grab;
+  touch-action: none;
+}
+
+#view3d.dragging {
+  cursor: grabbing;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;

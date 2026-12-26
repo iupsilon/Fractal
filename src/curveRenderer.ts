@@ -2,12 +2,17 @@ import type { CurvePath } from './curves';
 import type { Params } from './params';
 
 /** Same cosine palette as the shader, evaluated on the CPU. */
-export function paletteCss(p: Params, t: number): string {
+export function paletteRgb(p: Params, t: number): [number, number, number] {
   const ch = (i: number) => {
     const v = p.palA[i] + p.palB[i] * Math.cos(2 * Math.PI * (p.palC[i] * t + p.palD[i]));
     return Math.round(Math.min(1, Math.max(0, v)) * 255);
   };
-  return `rgb(${ch(0)} ${ch(1)} ${ch(2)})`;
+  return [ch(0), ch(1), ch(2)];
+}
+
+export function paletteCss(p: Params, t: number): string {
+  const [r, g, b] = paletteRgb(p, t);
+  return `rgb(${r} ${g} ${b})`;
 }
 
 const cssColor = (c: number[]) => `rgb(${c.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255)).join(' ')})`;

@@ -1,4 +1,4 @@
-import { CURVES, FRACTAL_TYPES, LYAPUNOV, NATURE, ORBITS, isRootFinding, type Params } from './params';
+import { AUTOMATA, CURVES, DLA, FRACTAL_TYPES, LYAPUNOV, NATURE, NOISE, ORBITS, THREE_D, TILINGS, isRootFinding, type Params } from './params';
 import { currentLang, t } from './i18n';
 
 export interface SavedImage {
@@ -86,6 +86,11 @@ export function describe(p: Params): string {
   if (p.family === CURVES) return p.curve;
   if (p.family === NATURE) return p.ifs;
   if (p.family === ORBITS) return p.attractor;
+  if (p.family === THREE_D) return p.shape3d;
+  if (p.family === AUTOMATA) return p.automaton;
+  if (p.family === TILINGS) return p.tiling;
+  if (p.family === NOISE) return p.noiseMode;
+  if (p.family === DLA) return p.growth;
   const name = Object.entries(FRACTAL_TYPES).find(([, v]) => v === p.type)?.[0] ?? '?';
   if (p.type === LYAPUNOV) return `${name} ${p.lyapSeq}`;
   if (!p.julia) return name;
@@ -102,6 +107,11 @@ function displayLabel(p: Params): string {
   if (p.family === CURVES) return t(p.curve);
   if (p.family === NATURE) return t(p.ifs);
   if (p.family === ORBITS) return t(p.attractor);
+  if (p.family === THREE_D) return t(p.shape3d);
+  if (p.family === AUTOMATA) return t(p.automaton);
+  if (p.family === TILINGS) return t(p.tiling);
+  if (p.family === NOISE) return t(p.noiseMode);
+  if (p.family === DLA) return t(p.growth);
   const name = Object.entries(FRACTAL_TYPES).find(([, v]) => v === p.type)?.[0] ?? '?';
   const shown = t(name);
   if (p.type === LYAPUNOV) return `${shown} ${p.lyapSeq}`;

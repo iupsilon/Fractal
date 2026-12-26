@@ -23,7 +23,7 @@ uniform ivec2 u_guideOrigin;  // image position of the guide's pixel (0, 0)
 uniform int u_type;          // 0 Mandelbrot, 1 Burning Ship, 2 Tricorn, 3 Newton, 4 Celtic,
                              // 5 Buffalo, 6 Perpendicular, 7 Phoenix, 8 Lambda, 9 Magnet I,
                              // 10 Magnet II, 11 Halley, 12 Hybrid, 13 Vortex, 14 c·sin z,
-                             // 15 c·cos z, 16 c·e^z, 17 Lyapunov
+                             // 15 c·cos z, 16 c·e^z, 17 Lyapunov, 18 rational z^p + c/z, 19 Householder
 uniform bool u_julia;        // escape-time: Julia set of u_juliaC; Newton: Nova (+c)
 uniform vec2 u_juliaC;
 uniform float u_power;
@@ -131,8 +131,10 @@ vec2 cpow(vec2 z, float p) {
 }
 
 // Degree that drives escape growth (smooth colouring). Perpendicular, Phoenix, Lambda, Magnet: 2.
+// Rational z^p + c/z grows like z^p at infinity (the pole c/z is negligible there).
 float degree() {
-  return (u_type >= 6 && u_type <= 10) ? 2.0 : u_power;
+  if (u_type >= 6 && u_type <= 10) return 2.0;
+  return u_power;
 }
 
 // Map type actually used at step i (Hybrid alternates between several).
@@ -155,6 +157,11 @@ vec2 escapeStep(vec2 z, vec2 c, int t) {
   if (t == 9) {                                                              // Magnet I
     vec2 q = cdiv(cmul(z, z) + c - vec2(1.0, 0.0), 2.0 * z + c - vec2(2.0, 0.0));
     return cmul(q, q);
+  }
+  if (t == 18) {                                                             // Rational: z^p + c/z
+    if (dot(z, z) < 1e-12) return c;                                         // pole hit: restart from c
+    vec2 q = (u_power == 2.0) ? cmul(z, z) : cpow(z, u_power);
+    return q + cdiv(c, z);
   }
   if (t == 10) {                                                             // Magnet II
     vec2 c1 = c - vec2(1.0, 0.0);
@@ -193,6 +200,12 @@ vec2 derStep(vec2 z, vec2 c, vec2 der, vec2 derPrev, vec2 s, int t) {
   if (t == 16) {
     vec2 e = cexp(z);
     return cmul(cmul(c, e), der) + cmul(s, e);
+  }
+  if (t == 18) {
+    if (dot(z, z) < 1e-12) return s;
+    vec2 invz = cdiv(vec2(1.0, 0.0), z);
+    vec2 fz = (u_power == 2.0) ? 2.0 * z : u_power * cpow(z, u_power - 1.0);
+    return cmul(fz - cmul(c, cmul(invz, invz)), der) + cmul(s, invz);
   }
   if (t == 13) {
     // Vortex: w = z·e^{iτ|z|}, so dw = e^{iτ|z|} (dz + iτ z d|z|) with d|z| = (z·dz)/|z|; then
@@ -628,8 +641,9 @@ vec3 shadeEscape(vec2 p, vec2 d) {
   if (mirror) { p.y = -p.y; d.y = -d.y; pD.zw = -pD.zw; dF.y = -dF.y; }
   vec2 dR = feV(dF);
   // Lambda's critical point is 1/2, sin's π/2, everyone else's is 0 (e^z has none: 0 gives c,
-  // the orbit of its asymptotic value).
-  vec2 z = u_julia ? p : (u_type == 8 ? vec2(0.5, 0.0) : u_type == 14 ? vec2(0.25 * TAU, 0.0) : vec2(0.0));
+  // the orbit of its asymptotic value). Rational maps use the fixed start z₀ = 1 by convention;
+  // root-finding types are drawn by shadeNewton.
+  vec2 z = u_julia ? p : (u_type == 8 ? vec2(0.5, 0.0) : u_type == 14 ? vec2(0.25 * TAU, 0.0) : u_type == 18 ? vec2(1.0, 0.0) : vec2(0.0));
   vec2 zPrev = vec2(0.0);  // Phoenix
   vec2 c = u_julia ? jc : p;
   // Main cardioid and period-2 bulb of the classic Mandelbrot set are inside, known without
@@ -914,6 +928,7 @@ vec3 shadeLyapunov(vec2 p) {
 // fractal (+c every step).
 vec3 shadeNewton(vec2 p, vec2 pd) {
   bool halley = u_type == 11;
+  bool householder = u_type == 19;
   float d = max(floor(u_power + 0.5), 2.0);
   vec2 z = p;
   float stepLen = 1.0;
@@ -931,6 +946,16 @@ vec3 shadeNewton(vec2 p, vec2 pd) {
       if (halley) {
         vec4 ddf = cScaleD(cDivD(df, zD), d - 1.0);
         stepN = cDivD(f, cAddD(df, -cScaleD(cMulD(stepN, ddf), 0.5)));
+      } else if (householder) {
+        vec4 ddf = cScaleD(cDivD(df, zD), d - 1.0);
+        vec4 dddf = cScaleD(cDivD(ddf, zD), d - 2.0);
+        vec4 f2 = cMulD(f, f);
+        vec4 num = cMulD(f, cAddD(cScaleD(cMulD(df, df), 2.0), -cMulD(f, ddf)));
+        vec4 den = cAddD(
+          cAddD(cScaleD(cMulD(cMulD(df, df), df), 2.0), cScaleD(cMulD(cMulD(f, df), ddf), -2.0)),
+          cScaleD(cMulD(f2, dddf), 1.0 / 3.0)
+        );
+        stepN = cDivD(num, den);
       }
       vec4 dzD = cAddD(cScaleD(stepN, u_relax), u_julia ? -vec4(u_juliaC.x, u_juliaCLo.x, u_juliaC.y, u_juliaCLo.y) : vec4(0.0));
       zD = cAddD(zD, -dzD);
@@ -948,6 +973,15 @@ vec3 shadeNewton(vec2 p, vec2 pd) {
       // Halley: f / (f' − f f'' / (2 f')), with f'' = d (d − 1) z^(d−2) = (d − 1) f' / z.
       vec2 ddf = (d - 1.0) * cdiv(df, z);
       stepN = cdiv(f, df - 0.5 * cmul(stepN, ddf));
+    } else if (householder) {
+      // Householder's method (order 4) for z^d − 1:
+      // f (2 f'^2 − f f'') / (2 f'^3 − 2 f f' f'' + f^2 f''' / 3).
+      vec2 ddf = (d - 1.0) * cdiv(df, z);
+      vec2 dddf = (d - 2.0) * cdiv(ddf, z);
+      vec2 f2 = cmul(f, f);
+      vec2 num = cmul(f, 2.0 * cmul(df, df) - cmul(f, ddf));
+      vec2 den = 2.0 * cmul(cmul(df, df), df) - 2.0 * cmul(cmul(f, df), ddf) + (1.0 / 3.0) * cmul(f2, dddf);
+      stepN = cdiv(num, den);
     }
     // Nova adds c every step, so convergence is measured on the actual move of z.
     vec2 dz = u_relax * stepN - (u_julia ? u_juliaC : vec2(0.0));
@@ -963,7 +997,7 @@ vec3 shadeNewton(vec2 p, vec2 pd) {
   // Class = basin of attraction (root index + 1); boundaries between basins are the fractal.
   if (u_classify) return vec3((root + 1.0) / 16.0, 0.0, 0.0);
   // Smooth iteration count: Newton converges quadratically, Halley cubically.
-  float nu = float(n) - log(max(log(max(stepLen, 1e-30)) / log(NEWTON_TOL), 1.0)) / log(halley ? 3.0 : 2.0);
+  float nu = float(n) - log(max(log(max(stepLen, 1e-30)) / log(NEWTON_TOL), 1.0)) / log(householder ? 4.0 : halley ? 3.0 : 2.0);
   vec3 col = palette(root / d + 0.03 * u_colorFreq * nu + u_colorOffset);
   return col * (0.25 + 0.75 * exp(-0.12 * u_colorFreq * nu));
 }
@@ -1019,7 +1053,7 @@ void main() {
       // Burning Ship and Buffalo flip y inside shadeEscape.
       g_jac = (u_type == 1 || u_type == 5) ? mat2(1.0, 0.0, 0.0, -1.0) * jac : jac;
       vec2 p = u_center + d;
-      col += (u_type == 3 || u_type == 11) ? shadeNewton(p, d) : u_type == 17 ? shadeLyapunov(p) : shadeEscape(p, d);
+      col += (u_type == 3 || u_type == 11 || u_type == 19) ? shadeNewton(p, d) : u_type == 17 ? shadeLyapunov(p) : shadeEscape(p, d);
     }
   }
 
